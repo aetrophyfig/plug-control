@@ -1,0 +1,7 @@
+build/
+dist/
+*.o
+*.exe
+login.json
+settings.json
+*.log
