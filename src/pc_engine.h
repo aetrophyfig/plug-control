@@ -129,6 +129,7 @@ void pc_post(pc_engine *e, int type);                       /* duplicates of the
 void pc_post_send(pc_engine *e, const char *plug_id, int on); /* newer press for the same plug replaces the queued one */
 void pc_post_login(pc_engine *e, const char *pasted_url);
 void pc_post_volume(pc_engine *e, const char *serial, int volume); /* 0-100 for one Echo; a newer value replaces a queued one */
+void pc_post_volumes(pc_engine *e, const char *const *serials, int n, int volume); /* the same volume on several (linked sliders), in one request */
 void pc_set_volume_echos(pc_engine *e, const char *const *serials, int n); /* which Echos get a volume slider (n = 0: the command Echo) */
 void pc_set_volume_linked(pc_engine *e, int on);
 /* everything the Settings window shows */

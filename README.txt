@@ -1,4 +1,4 @@
-PLUG CONTROL 1.9.2
+PLUG CONTROL 1.9.3
 ==================
 Switch your Alexa smart plugs from the Windows tray, next to the clock.
 
@@ -57,6 +57,7 @@ KEYPAD (defaults)
   sent when you pause; the message shows the volume now and where you're taking it.
 - With Link on in the panel, the knob sets every Echo that has a slider to the same volume,
   just like dragging a linked slider (only if the knob's Echo has a slider itself).
+- Linked Echos are changed together with one request to Amazon.
 - The knob press first checks what the Echo is playing right now (so it's right even if the
   music was paused from the Alexa app), then pauses it or plays it. If the Echo is in a
   group, the whole group pauses or plays.

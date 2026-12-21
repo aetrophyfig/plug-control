@@ -79,6 +79,7 @@ struct pc_engine {
     unsigned knob_read_gen, vol_reads;   /* vol_reads counts finished volume reads; vol_read_good = the latest one worked */
     int vol_read_good;
     char knob_serial[80];
+    int no_bundle;               /* Amazon refused a joint volume request: send them one by one until restart */
     int running;                 /* type of the job the worker is running now, 0 = none */
 };
 
@@ -952,17 +953,10 @@ done:
     return out;
 }
 
-/* alexa-remote2 sendSequenceCommand(echo, 'volume', value): exactly the same request body */
-static char *volume_body(const pc_echo *ec, int value) {
-    cJSON *seq = cJSON_CreateObject(), *node = NULL, *pay = NULL, *req = NULL;
-    char *seqs = NULL, *out = NULL;
-    if (!seq) goto done;
-    cJSON_AddStringToObject(seq, "@type", "com.amazon.alexa.behaviors.model.Sequence");
-    node = cJSON_AddObjectToObject(seq, "startNode");
-    if (!node) goto done;
+static int volume_node(cJSON *node, const pc_echo *ec, int value) {   /* one Echo's volume step */
     cJSON_AddStringToObject(node, "@type", "com.amazon.alexa.behaviors.model.OpaquePayloadOperationNode");
-    pay = cJSON_AddObjectToObject(node, "operationPayload");
-    if (!pay) goto done;
+    cJSON *pay = cJSON_AddObjectToObject(node, "operationPayload");
+    if (!pay) return 0;
     cJSON_AddStringToObject(pay, "deviceType", ec->type);
     cJSON_AddStringToObject(pay, "deviceSerialNumber", ec->serial);
     cJSON_AddStringToObject(pay, "locale", "de-DE");
@@ -970,6 +964,31 @@ static char *volume_body(const pc_echo *ec, int value) {
     cJSON_AddNumberToObject(pay, "value", value);
     cJSON_AddStringToObject(node, "type", "Alexa.DeviceControls.Volume");
     cJSON_AddStringToObject(node, "skillId", "amzn1.ask.1p.alexadevicecontrols");
+    return 1;
+}
+/* One Echo: the same body as alexa-remote2 sendSequenceCommand(echo, 'volume', value).
+   Several: the same as its sendMultiSequenceCommand(echo, [...], 'ParallelNode'): one request sets them all together. */
+static char *volume_body(const pc_echo *ec, const int *value, int n) {
+    cJSON *seq = cJSON_CreateObject(), *node = NULL, *list = NULL, *req = NULL;
+    char *seqs = NULL, *out = NULL;
+    if (!seq) goto done;
+    cJSON_AddStringToObject(seq, "@type", "com.amazon.alexa.behaviors.model.Sequence");
+    node = cJSON_AddObjectToObject(seq, "startNode");
+    if (!node) goto done;
+    if (n == 1) {
+        if (!volume_node(node, &ec[0], value[0])) goto done;
+    } else {
+        cJSON_AddStringToObject(node, "@type", "com.amazon.alexa.behaviors.model.ParallelNode");
+        cJSON_AddNullToObject(node, "name");
+        list = cJSON_AddArrayToObject(node, "nodesToExecute");
+        if (!list) goto done;
+        for (int k = 0; k < n; k++) {
+            cJSON *one = cJSON_CreateObject();
+            if (!one) goto done;
+            cJSON_AddItemToArray(list, one);
+            if (!volume_node(one, &ec[k], value[k])) goto done;
+        }
+    }
     seqs = cJSON_PrintUnformatted(seq);
     if (!seqs) goto done;
     req = cJSON_CreateObject();
@@ -1025,37 +1044,66 @@ static void volume_result(pc_engine *e, const char *serial, int ok, int value, c
     U(e);
     notify(e);
 }
+/* Sends this volume change, together with every other one that is due now (linked sliders), in one request. */
 static void run_volume(pc_engine *e, const pc_job *job) {
-    int value = job->on;
-    const char *serial = job->plug_id;
-    pc_echo ec; memset(&ec, 0, sizeof ec);
-    int have = 0, ready;
+    pc_job jobs[PC_MAXV + 1], bad[PC_MAXV + 1];
+    pc_echo ec[PC_MAXV + 1];
+    int value[PC_MAXV + 1], n = 0, nbad = 0, ready;
     L(e);
-    int i = echo_index(&e->m, serial);
-    if (i >= 0) { ec = e->m.echos[i]; have = 1; }
     ready = e->m.phase == PH_READY;
+    uint64_t t = now(e);
+    pc_job cur = *job;
+    for (int q = -1;;) {
+        int i = echo_index(&e->m, cur.plug_id);
+        if (i >= 0 && ready && e->m.echos[i].online) {
+            jobs[n] = cur; ec[n] = e->m.echos[i];
+            value[n] = clampi(cur.on, 0, 100);
+            n++;
+        } else if (i >= 0) bad[nbad++] = cur;
+        if (e->no_bundle || n + nbad > PC_MAXV) break;
+        for (q = 0; q < e->qn; q++) if (e->q[q].type == J_VOLUME && e->q[q].not_before <= t) break;
+        if (q >= e->qn) break;
+        cur = e->q[q];
+        memmove(&e->q[q], &e->q[q + 1], sizeof(pc_job) * (size_t)(e->qn - q - 1));
+        e->qn--;
+    }
     U(e);
-    if (!ready) { volume_result(e, serial, 0, value, "Not connected to Alexa right now."); return; }
-    if (!have) return;
-    if (!ec.online) { volume_result(e, serial, 0, value, "This Echo is offline."); return; }
-    if (value < 0) value = 0;
-    if (value > 100) value = 100;
-    char *body = volume_body(&ec, value);
-    if (!body) { volume_result(e, serial, 0, value, "Out of memory."); return; }
-    if (job->tries) LOG("NOTE volume %d on %s (retry %d)", value, ec.name, job->tries);
-    else LOG("NOTE volume %d on %s", value, ec.name);
+    for (int k = 0; k < nbad; k++) volume_result(e, bad[k].plug_id, 0, bad[k].on, ready ? "This Echo is offline." : "Not connected to Alexa right now.");
+    if (!n) return;
+    char *body = volume_body(ec, value, n);
+    if (!body) { for (int k = 0; k < n; k++) volume_result(e, ec[k].serial, 0, value[k], "Out of memory."); return; }
+    for (int k = 0; k < n; k++) {
+        if (jobs[k].tries) LOG("NOTE volume %d on %s (retry %d)%s", value[k], ec[k].name, jobs[k].tries, n > 1 ? ", in one request" : "");
+        else LOG("NOTE volume %d on %s%s", value[k], ec[k].name, n > 1 ? ", in one request" : "");
+    }
     int r = api(e, NULL, "POST", "/api/behaviors/preview", body, 10000, NULL);
     cJSON_free(body);
     LOG("NOTE volume result %s", r == R_OK ? "sent" : r == R_RATE ? "rate limited" : r == R_NET ? "no connection" : "failed");
     e->next_send_ok = now(e) + (uint64_t)e->gap_ms;
-    int requeued = r == R_RATE && requeue_retry(e, job);
-    if (r == R_OK) volume_result(e, serial, 1, value, "");
-    else if (requeued) volume_result(e, serial, 0, value, "Amazon is busy. Retrying...");
-    else if (r == R_RATE) volume_result(e, serial, 0, value, "Amazon stayed busy, so the volume was not changed. Try again in a minute.");
-    else if (r == R_NET) volume_result(e, serial, 0, value, "Could not reach Amazon.");
-    else if (r == R_LOGIN) { volume_result(e, serial, 0, value, ""); go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); }
-    else volume_result(e, serial, 0, value, "Amazon did not accept the volume change.");
-    if (job->hot && r != R_OK && !requeued) say(e, PC_TOAST_PROBLEM, "%s: volume change didn't go through", elabel(&ec));
+    if (n > 1 && r == R_BAD) {   /* Amazon doesn't take them together: one by one from now on */
+        LOG("NOTE volume: the joint request was refused, sending them one by one");
+        L(e);
+        e->no_bundle = 1;
+        for (int k = 0; k < n; k++) {
+            int newer = queued_volume_for(e, ec[k].serial);
+            if (!newer && e->qn < (int)(sizeof e->q / sizeof *e->q)) { e->q[e->qn] = jobs[k]; e->q[e->qn].not_before = 0; e->qn++; }
+        }
+        U(e);
+        if (e->p.wake) e->p.wake(e->p.ctx);
+        return;
+    }
+    int failed = -1, nfailed = 0;
+    for (int k = 0; k < n; k++) {
+        int requeued = r == R_RATE && requeue_retry(e, &jobs[k]);
+        volume_result(e, ec[k].serial, r == R_OK, value[k],
+                      r == R_OK || r == R_LOGIN ? "" : requeued ? "Amazon is busy. Retrying..." :
+                      r == R_RATE ? "Amazon stayed busy, so the volume was not changed. Try again in a minute." :
+                      r == R_NET ? "Could not reach Amazon." : "Amazon did not accept the volume change.");
+        if (jobs[k].hot && r != R_OK && !requeued) { if (failed < 0) failed = k; nfailed++; }
+    }
+    if (r == R_LOGIN) go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again.");
+    if (nfailed == 1) say(e, PC_TOAST_PROBLEM, "%s: volume change didn't go through", elabel(&ec[failed]));
+    else if (nfailed > 1) say(e, PC_TOAST_PROBLEM, "%s + %d linked: volume change didn't go through", elabel(&ec[failed]), nfailed - 1);
 }
 /* alexa-remote2 getAllDeviceVolumes(): the current volume of every Echo */
 static void run_read_volume(pc_engine *e) {
@@ -1850,12 +1898,12 @@ void pc_post_send(pc_engine *e, const char *plug_id, int on) {
     notify(e);
     if (e->p.wake) e->p.wake(e->p.ctx);
 }
-void pc_post_volume(pc_engine *e, const char *serial, int volume) {
-    if (!serial || !*serial) return;
+void pc_post_volume(pc_engine *e, const char *serial, int volume) { pc_post_volumes(e, &serial, 1, volume); }
+void pc_post_volumes(pc_engine *e, const char *const *serials, int n, int volume) {
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
-    L(e);
-    post_volume_locked(e, serial, volume, 0);
+    L(e);                            /* queued under one lock, so they leave together */
+    for (int k = 0; k < n; k++) if (serials[k] && *serials[k]) post_volume_locked(e, serials[k], volume, 0);
     U(e);
     notify(e);
     if (e->p.wake) e->p.wake(e->p.ctx);

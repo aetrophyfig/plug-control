@@ -916,8 +916,11 @@ static int vol_at(POINT pt) {
 }
 static void vol_send(int i, int v) {             /* linked: every slider gets the same value */
     if (i < 0 || i >= g_nvs) return;
-    if (g_m.vol_linked) for (int k = 0; k < g_nvs; k++) pc_post_volume(g_eng, g_vs[k].serial, v);
-    else pc_post_volume(g_eng, g_vs[i].serial, v);
+    if (g_m.vol_linked) {
+        const char *ser[PC_MAXV];
+        for (int k = 0; k < g_nvs; k++) ser[k] = g_vs[k].serial;
+        pc_post_volumes(g_eng, ser, g_nvs, v);
+    } else pc_post_volume(g_eng, g_vs[i].serial, v);
 }
 static void vol_commit_wheel(void) {
     if (g_vol_wheel < 0) return;

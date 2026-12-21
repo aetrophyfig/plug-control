@@ -1,10 +1,11 @@
 // Compares the C engine's recorded requests with what the real Node libraries send.
 const NM = '/home/claude/plugapp/node_modules/';
+const B = require('path').join(__dirname, '..', 'build') + '/';   // this checkout's own test output
 const fs = require('fs'), https = require('https'), crypto = require('crypto');
 const querystring = require('querystring');
 const cookieTools = require(NM + 'cookie');
 const AR = require(NM + 'alexa-remote2');
-const reqs = JSON.parse(fs.readFileSync('/home/claude/tray/build/requests.json', 'utf8')).filter(r => r.path);
+const reqs = JSON.parse(fs.readFileSync(B + 'requests.json', 'utf8')).filter(r => r.path);
 let fails = 0;
 const ok = (c, msg) => { if (!c) { fails++; console.log('FAIL:', msg); } else console.log('ok  :', msg); };
 const eq = (a, b, msg) => { if (a !== b) { fails++; console.log('FAIL:', msg, '\n  got     :', a, '\n  expected:', b); } else console.log('ok  :', msg); };
@@ -83,7 +84,7 @@ const exp = 'query PlugStates { ' + ids.map((id, k) => 'e' + k + ': endpoint(id:
 eq(st, exp, 'status query identical to the working Node version');
 
 // 6. sign-in URL and registration
-const url = fs.readFileSync('/home/claude/tray/build/login_url.txt', 'utf8');
+const url = fs.readFileSync(B + 'login_url.txt', 'utf8');
 const reg = reqs.find(r => r.path === '/auth/register');
 const rb = JSON.parse(reg.body);
 const deviceId = rb.auth_data.client_id, verifier = rb.auth_data.code_verifier;
@@ -114,14 +115,25 @@ const cases = ['a=1; b=2', ' a = "q" ; b=%41%42 ;c=%E0%A4%A', 'x=1;y', 'k=v;;=e;
 const sets = [['n=v;'], ['n=;'], ['ap-fid="";'], ['m=1'], ['q=a=b; Path=/'], ['dup=3; x'], ['=x;']];
 for (let i = 0; i < cases.length; i++) {
   const expected = addCookies(cases[i], { 'set-cookie': sets[i] });
-  const got = execFileSync('/home/claude/tray/build/cookietest', [cases[i], ...sets[i]]).toString();
+  const got = execFileSync(B + 'cookietest', [cases[i], ...sets[i]]).toString();
   eq(got, expected, 'cookie parsing: ' + JSON.stringify(cases[i]) + ' + ' + JSON.stringify(sets[i]));
 }
 // 8. volume command body identical to alexa-remote2 sendSequenceCommand(echo, 'volume', 55)
 {
   libBodies.length = 0;
   a.sendSequenceCommand('G0AETROPHY', 'volume', 55, () => {});
-  eq(fs.readFileSync('/home/claude/tray/build/volume_body.txt', 'utf8'), libBodies[0], 'volume command body identical to alexa-remote2 (55 on AE Trophy Alexa)');
+  eq(fs.readFileSync(B + 'volume_body.txt', 'utf8'), libBodies[0], 'volume command body identical to alexa-remote2 (55 on AE Trophy Alexa)');
+}
+// 8b. linked sliders: one request for several Echos, identical to alexa-remote2 sendMultiSequenceCommand(..., 'ParallelNode')
+{
+  libBodies.length = 0;
+  const f0 = a.find, one = a.find('G0AETROPHY');
+  const two = Object.assign({}, one, { serialNumber: 'G090ROBERT', deviceType: 'A32DOYMUN6DTXA', deviceOwnerCustomerId: 'CUST' });
+  a.find = s => (s === 'G090ROBERT' ? two : one);
+  a.sendMultiSequenceCommand('G0AETROPHY', [{ command: 'volume', value: 40, device: 'G0AETROPHY' }, { command: 'volume', value: 70, device: 'G090ROBERT' }], 'ParallelNode', () => {});
+  a.find = f0;
+  const norm = t => { const o = JSON.parse(t), q = JSON.parse(o.sequenceJson); q.startNode.nodesToExecute.sort((x, y) => x.operationPayload.value - y.operationPayload.value); o.sequenceJson = JSON.stringify(q); return JSON.stringify(o); };
+  eq(norm(fs.readFileSync(B + 'volume_multi.txt', 'utf8')), norm(libBodies[0]), 'joint volume request identical to alexa-remote2 sendMultiSequenceCommand(ParallelNode)');
 }
 // 9. player: now-playing request and play/pause/next commands identical to alexa-remote2
 {

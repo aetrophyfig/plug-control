@@ -22,6 +22,7 @@ static int fake_rand_seed = 1;
 static int sc_status_401_once = 0, sc_exchange_400 = 0, sc_preview_rate = 0, sc_states_401_once = 0, sc_net_down = 0;
 static int mock_on[3] = { 1, 0, 0 }, sc_track_plugs = 0;   /* Exhaust, Fan, Heat Press as the fake Amazon sees them */
 static int t_day = 20261221, t_min = 9 * 60;
+static int sc_no_joint = 0;                    /* Amazon refuses requests with several volume steps */
 static int sc_ae_vol = 42, sc_ae_muted = 0, sc_track_vol = 0;   /* the fake AE Trophy Alexa's volume; tracking = commands change it */
 static int sc_np_only_group = 0, sc_np_none = 0, count_npcmd = 0;
 static const char *sc_np_state = "PLAYING";   /* what the fake Echo group is doing */
@@ -139,6 +140,7 @@ static int f_http(void *c, const pc_http_req *rq, pc_http_resp *rs) {
     if (!strcmp(p, "/api/behaviors/preview")) {
         count_preview++;
         if (sc_preview_rate || sc_preview_refuse_n > 0) { if (sc_preview_refuse_n > 0) sc_preview_refuse_n--; setbody(rs, 429, "{\"message\":\"Too many requests. Try again in some time.\"}"); return 1; }
+        if (sc_no_joint && rq->body && strstr(rq->body, "ParallelNode")) { setbody(rs, 400, "{\"message\":\"bad\"}"); return 1; }
         if (sc_track_plugs && rq->body) {                                    /* an accepted voice command switches the fake plug */
             static const char *nm[3] = { "exhaust", "fan", "heat press" };
             for (int i = 0; i < 3; i++) {
@@ -386,7 +388,8 @@ int main(void) {
       pc_post_volume(E, "G0AETROPHY", 30); pc_post_volume(E, "G090ROBERT", 70); pc_post_volume(E, "G0AETROPHY", 40);
       run_all();
       pc_snapshot(E, &m);
-      CHECK(count_preview == p0 + 2 && AEV->volume == 40 && echo_of(&m, "G090ROBERT")->volume == 70);
+      CHECK(count_preview == p0 + 1 && AEV->volume == 40 && echo_of(&m, "G090ROBERT")->volume == 70);   /* both in one request */
+      { cJSON *q = last_req("/api/behaviors/preview"); FILE *f = fopen("build/volume_multi.txt", "w"); fputs(cJSON_GetObjectItem(q, "body")->valuestring, f); fclose(f); }
       cJSON *r = last_req("/api/behaviors/preview");
       CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "G090ROBERT") && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "70"));
       p0 = count_preview;
@@ -607,9 +610,26 @@ int main(void) {
       CHECK(m.toast_kind == PC_TOAST_VOLUME && !strcmp(m.toast_text, "AE Trophy Alexa + Robert's Echo Dot") && m.toast_to == 45);
       run_all();
       pc_snapshot(E, &m);
-      CHECK(count_preview == pv0 + 2 && sc_ae_vol == 45 && echo_of(&m, "G090ROBERT")->volume == 45);
+      CHECK(count_preview == pv0 + 1 && sc_ae_vol == 45 && echo_of(&m, "G090ROBERT")->volume == 45);
       cJSON *r = last_req("/api/behaviors/preview");
       CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "G090ROBERT"));
+      { const char *three[] = { "G0AETROPHY", "G0ALLY", "G090ROBERT" };   /* the panel's slider; one Echo is offline */
+        clock_ms += 5000; pv0 = count_preview;
+        pc_post_volumes(E, three, 3, 60); run_all(); pc_snapshot(E, &m);
+        CHECK(count_preview == pv0 + 1 && AEV->volume == 60 && echo_of(&m, "G090ROBERT")->volume == 60 && strstr(echo_of(&m, "G0ALLY")->vmsg, "offline"));
+        clock_ms += 5000; pv0 = count_preview; sc_preview_refuse_n = 2;   /* refused twice: retried together */
+        pc_post_volumes(E, two, 2, 65); run_all(); pc_snapshot(E, &m);
+        CHECK(count_preview == pv0 + 3 && AEV->volume == 65 && echo_of(&m, "G090ROBERT")->volume == 65 && !AEV->vsending && !AEV->vmsg[0] && !echo_of(&m, "G090ROBERT")->vsending);
+        clock_ms += 60000; sc_preview_rate = 1;                           /* stays busy: one pop-up for both */
+        pc_knob_turn(E, 1); pump(); run_all(); sc_preview_rate = 0; pc_snapshot(E, &m);
+        CHECK(m.toast_kind == PC_TOAST_PROBLEM && !strcmp(m.toast_text, "AE Trophy Alexa + 1 linked: volume change didn't go through"));
+        clock_ms += 5000; pv0 = count_preview; sc_no_joint = 1;           /* joint request not taken: one by one, and it stays that way */
+        pc_post_volumes(E, two, 2, 70); run_all(); pc_snapshot(E, &m);
+        CHECK(count_preview == pv0 + 3 && sc_ae_vol == 70 && AEV->volume == 70 && echo_of(&m, "G090ROBERT")->volume == 70 && !AEV->vmsg[0]);
+        clock_ms += 5000; pv0 = count_preview;
+        pc_post_volumes(E, two, 2, 45); run_all(); pc_snapshot(E, &m);
+        CHECK(count_preview == pv0 + 2 && sc_ae_vol == 45 && echo_of(&m, "G090ROBERT")->volume == 45);
+        sc_no_joint = 0; }
       pc_set_volume_linked(E, 0); run_all();            /* Link off: only the knob's Echo */
       clock_ms += 2000; pv0 = count_preview;
       pc_knob_turn(E, 1); pump(); pc_snapshot(E, &m);
