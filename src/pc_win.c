@@ -803,13 +803,12 @@ static int layout(HDC dc, int draw) {
             y += S(36) + S(12);
         }
     }
-    /* footer */
-    if (draw) { RECT sr = { 0, y, W, y + S(1) }; fill(dc, sr, t.sep); }
-    y += S(1) + S(8);
-    if (g_m.phase == PH_READY)
-        snprintf(line, sizeof line, g_m.echo_used[0] ? "Commands go through %s. Right-click the tray icon for options." : "%sNo Echo is online to send commands through.", g_m.echo_used);
-    else snprintf(line, sizeof line, "Right-click the tray icon for options.");
-    y += text_block(dc, g_f_small, line, x, y, cw, t.sub, draw) + S(10);
+    /* footer: only when there is something to warn about */
+    if (g_m.phase == PH_READY && !g_m.echo_used[0]) {
+        if (draw) { RECT sr = { 0, y, W, y + S(1) }; fill(dc, sr, t.sep); }
+        y += S(1) + S(8);
+        y += text_block(dc, g_f_small, "No Echo is online to send commands through.", x, y, cw, t.warn, draw) + S(10);
+    } else y += S(4);
     if (draw && g_dragging && g_m.phase == PH_READY && g_drag_idx >= 0) {
         int h = 0;
         if (g_drag_list == 0 && g_drag_idx < g_m.nplugs) h = row_height(dc, &g_m.plugs[g_drag_idx], cw);

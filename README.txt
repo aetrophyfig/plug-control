@@ -1,4 +1,4 @@
-PLUG CONTROL 1.9.3
+PLUG CONTROL 1.9.4
 ==================
 Switch your Alexa smart plugs from the Windows tray, next to the clock.
 
