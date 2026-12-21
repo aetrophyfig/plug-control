@@ -1,4 +1,4 @@
-PLUG CONTROL 1.8.0
+PLUG CONTROL 1.9.0
 ==================
 Switch your Alexa smart plugs from the Windows tray, next to the clock.
 
@@ -9,7 +9,8 @@ INSTALLING
 - If an older copy of Plug Control is running or set to start with Windows, setup closes it
   and moves its sign-in and settings over, so you don't have to sign in again. Leave
   "Remove the old copy" ticked to delete the old folder's files.
-- To update later, run a newer PlugControlSetup.exe. Your settings stay.
+- Updates install themselves (see UPDATES below). You can also run a newer
+  PlugControlSetup.exe by hand; your settings stay.
 - The first time, Windows may say "Windows protected your PC" because this app isn't signed
   with a paid certificate. Click "More info", then "Run anyway".
 
@@ -19,8 +20,8 @@ USING IT
 - The sliders at the top set Echo volumes (they snap to every 10; the mouse wheel moves 10).
   With two or more sliders, Link makes them move together. Drag a slider's name to reorder.
 - The panel also shows what each Echo is playing, with previous / play-pause / next buttons.
-- Right-click the icon for: Refresh plug list, Settings, Start with Windows, Sign in again /
-  Sign out, Uninstall and Quit.
+- Right-click the icon for: Refresh plug list, Settings, Check for updates, Start with Windows,
+  Sign in again / Sign out, Uninstall and Quit.
 - Windows 11 may tuck new tray icons under the ^ arrow. Drag the icon onto the taskbar to keep
   it in view.
 
@@ -36,19 +37,32 @@ SETTINGS (right-click the tray icon > Settings...)
   them (and not at all if no timers are set).
 - Echos: your own name for each Echo, which ones get a volume slider (up to 4), and Link.
 - Keypad: which key switches which plug (up to 6), and the knob's three keys, its Echo, the
-  volume step per click, and the volume to un-mute to. Click a key box and press the key on
+  volume step per click. Click a key box and press the key on
   the keypad (or any key or combination); Backspace clears it. "Default keys" puts back
   F16-F19 and F22-F24. Only keys that have a job are taken from other programs.
 - Advanced: how often plug status is checked (5-60 seconds), the wait between commands,
-  a troubleshooting log (off unless you turn it on), and where the data is kept.
+  a troubleshooting log (off unless you turn it on), automatic updates with a "Check now"
+  button, and where the data is kept.
 
 KEYPAD (defaults)
     F16  Heat Press      F17  Fan      F18  Exhaust      F19  not used yet
     F22 / F23 (knob)     Volume of AE Trophy Alexa down / up, 5 per click
-    F24 (knob press)     Mute; press again to go back to the volume it had
+    F24 (knob press)     Pause or play what AE Trophy Alexa is playing
 - A key checks the plug's real status first, then switches it the other way. A message slides
   up above the tray ("Exhaust: turning on"). Quick knob turns are gathered into one change,
   sent when you pause; the message shows the volume now and where you're taking it.
+- The knob press first checks what the Echo is playing right now (so it's right even if the
+  music was paused from the Alexa app), then pauses it or plays it. If the Echo is in a
+  group, the whole group pauses or plays.
+
+UPDATES
+- Plug Control looks for a new version on GitHub (github.com/aetrophyfig/plug-control) a few
+  minutes after it starts and then every 6 hours. A new version is downloaded, checked against
+  its SHA-256 checksum, and installed once no command is on its way and the panel and Settings
+  are closed. Plug Control restarts by itself and a message says "Plug Control updated to ...".
+- Turn it off in Settings > Advanced. "Check now" there (or "Check for updates" in the tray
+  menu) asks before installing.
+- Only the copy installed by PlugControlSetup.exe updates itself.
 
 GOOD TO KNOW
 - This uses the same unofficial Alexa connection as before, so Amazon's limits still apply:

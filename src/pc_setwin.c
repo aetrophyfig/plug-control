@@ -13,9 +13,9 @@ enum {
     /* Echos */
     SC_ELIST = 1300, SC_EALEXA, SC_ELABEL, SC_ESLIDER, SC_LINKED,
     /* Keypad */
-    SC_HK0 = 1400, SC_HKPLUG0 = 1420, SC_KNOBECHO = 1440, SC_STEP, SC_STEPUD, SC_UNMUTE, SC_UNMUTEUD, SC_KEYRESET,
+    SC_HK0 = 1400, SC_HKPLUG0 = 1420, SC_KNOBECHO = 1440, SC_STEP, SC_STEPUD, SC_KEYRESET,
     /* Advanced */
-    SC_POLL = 1500, SC_POLLUD, SC_GAP, SC_LOG, SC_OPENDATA
+    SC_POLL = 1500, SC_POLLUD, SC_GAP, SC_LOG, SC_OPENDATA, SC_AUTOUPD, SC_UPDNOW
 };
 enum { PG_GENERAL, PG_PLUGS, PG_ECHOS, PG_KEYPAD, PG_ADVANCED, PG_N };
 static HWND g_sw_ctl[PG_N][64];
@@ -276,7 +276,6 @@ static void keypad_fill(void) {
         combo_select_data(SC_KNOBECHO, 1000);
     } else combo_select_data(SC_KNOBECHO, kf >= 0 ? kf + 1 : 0);
     SendMessageW(C(SC_STEPUD), UDM_SETPOS32, 0, g_ws.knob_step);
-    SendMessageW(C(SC_UNMUTEUD), UDM_SETPOS32, 0, g_ws.unmute_default);
 }
 
 /* ---- the whole window ---- */
@@ -316,6 +315,7 @@ static void advanced_fill(void) {
     }
     combo_select_data(SC_GAP, GAP_MS[best]);
     set_checked(SC_LOG, g_ws.debug_log);
+    set_checked(SC_AUTOUPD, g_ws.auto_update);
 }
 static void sw_show_page(int pg) {
     if (pg < 0 || pg >= PG_N) pg = 0;
@@ -360,12 +360,11 @@ static int sw_collect(void) {       /* everything on the pages -> g_ws; 0 = some
     BOOL ok;
     UINT v = GetDlgItemInt(g_setwin, SC_STEP, &ok, FALSE);
     g_ws.knob_step = ok ? (int)(v < 1 ? 1 : v > 25 ? 25 : v) : 5;
-    v = GetDlgItemInt(g_setwin, SC_UNMUTE, &ok, FALSE);
-    g_ws.unmute_default = ok ? (int)(v < 1 ? 1 : v > 100 ? 100 : v) : 30;
     v = GetDlgItemInt(g_setwin, SC_POLL, &ok, FALSE);
     g_ws.poll_s = ok ? (int)(v < 5 ? 5 : v > 60 ? 60 : v) : 5;
     g_ws.gap_ms = (int)combo_data(SC_GAP);
     g_ws.debug_log = is_checked(SC_LOG);
+    g_ws.auto_update = is_checked(SC_AUTOUPD);
     return 1;
 }
 static int sw_apply(void) {
@@ -375,7 +374,6 @@ static int sw_apply(void) {
     pc_get_settings(g_eng, &g_ws);
     advanced_fill();                                           /* shows the values as clamped */
     SendMessageW(C(SC_STEPUD), UDM_SETPOS32, 0, g_ws.knob_step);
-    SendMessageW(C(SC_UNMUTEUD), UDM_SETPOS32, 0, g_ws.unmute_default);
     return 1;
 }
 static void sw_close(void) {
@@ -439,7 +437,7 @@ static void sw_build(HWND h_) {
     }
     int ky = TOP + 62 + PC_HOTKEYS * 30 + 8;
     HEAD(PG_KEYPAD, L"Volume knob", L0, ky, 200);
-    const wchar_t *kn[3] = { L"Turn left (down)", L"Turn right (up)", L"Press (mute)" };
+    const wchar_t *kn[3] = { L"Turn left (down)", L"Turn right (up)", L"Press (play / pause)" };
     for (int k = 0; k < 3; k++) {
         LABEL(PG_KEYPAD, kn[k], L0 + (k * 160), ky + 22, 150, 18);
         hk_box(h_, L0 + (k * 160), ky + 40, 150, SC_HK0 + PC_HOTKEYS + k);
@@ -449,9 +447,7 @@ static void sw_build(HWND h_) {
     LABEL(PG_KEYPAD, L"Step:", L0 + 318, ky + 76, 40, 20);
     EDIT(PG_KEYPAD, L0 + 358, ky + 72, 50, SC_STEP);
     sw_add(h_, PG_KEYPAD, 0, UPDOWN_CLASSW, L"", UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0, SC_STEPUD, 0);
-    LABEL(PG_KEYPAD, L"Un-mute to (when no earlier volume is known):", L0, ky + 108, 290, 20);
-    EDIT(PG_KEYPAD, L0 + 290, ky + 104, 50, SC_UNMUTE);
-    sw_add(h_, PG_KEYPAD, 0, UPDOWN_CLASSW, L"", UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0, SC_UNMUTEUD, 0);
+    LABEL(PG_KEYPAD, L"The press checks what that Echo is playing, then pauses it or plays it.", L0, ky + 108, 470, 20);
     BUTTON(PG_KEYPAD, L"Default keys", L0 + 400, TOP + 62, 82, SC_KEYRESET);
     /* Advanced */
     LABEL(PG_ADVANCED, L"Check the plugs' status every", L0, TOP + 4, 200, 20);
@@ -464,12 +460,16 @@ static void sw_build(HWND h_) {
                        L"refused ones are retried for up to 45 seconds.", L0, TOP + 66, 460, 36);
     CHECK_(PG_ADVANCED, L"Keep a log for troubleshooting (no passwords or cookies)", L0, TOP + 116, 460, SC_LOG);
     BUTTON(PG_ADVANCED, L"Open data folder", L0, TOP + 146, 140, SC_OPENDATA);
+    HEAD(PG_ADVANCED, L"Updates", L0, TOP + 190, 300);
+    CHECK_(PG_ADVANCED, L"Install new versions automatically (checked every 6 hours)", L0, TOP + 212, 460, SC_AUTOUPD);
+    BUTTON(PG_ADVANCED, L"Check now", L0, TOP + 240, 110, SC_UPDNOW);
+    LABEL(PG_ADVANCED, L"An update waits until no command is on its way, then Plug Control restarts by itself.", L0 + 120, TOP + 240, 350, 34);
     {
         wchar_t info[MAX_PATH * 2 + 200];
-        _snwprintf(info, sizeof info / sizeof *info, L"Plug Control 1.8.0\nSettings and the Amazon sign-in are kept in:\n%ls\n"
+        _snwprintf(info, sizeof info / sizeof *info, L"Plug Control " PC_VERSION_W L"\nSettings and the Amazon sign-in are kept in:\n%ls\n"
                    L"The sign-in is encrypted for your Windows account, so the file is no use on another PC.", g_data);
         info[sizeof info / sizeof *info - 1] = 0;
-        LABEL(PG_ADVANCED, info, L0, TOP + 190, 460, 90);
+        LABEL(PG_ADVANCED, info, L0, TOP + 286, 460, 90);
     }
     /* buttons */
     sw_add(h_, -1, 0, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP | WS_VISIBLE, SW_W - 12 - 3 * 88 - 16, SW_H - 42, 88, 28, SC_OK, 0);
@@ -478,13 +478,10 @@ static void sw_build(HWND h_) {
     /* up-down buddies and ranges */
     SendMessageW(C(SC_STEPUD), UDM_SETBUDDY, (WPARAM)C(SC_STEP), 0);
     SendMessageW(C(SC_STEPUD), UDM_SETRANGE32, 1, 25);
-    SendMessageW(C(SC_UNMUTEUD), UDM_SETBUDDY, (WPARAM)C(SC_UNMUTE), 0);
-    SendMessageW(C(SC_UNMUTEUD), UDM_SETRANGE32, 1, 100);
     SendMessageW(C(SC_POLLUD), UDM_SETBUDDY, (WPARAM)C(SC_POLL), 0);
     SendMessageW(C(SC_POLLUD), UDM_SETRANGE32, 5, 60);
     SendMessageW(C(SC_PATTIME), DTM_SETFORMATW, 0, (LPARAM)L"h:mm tt");
     SetWindowLongPtrW(C(SC_STEP), GWL_STYLE, GetWindowLongPtrW(C(SC_STEP), GWL_STYLE) | ES_NUMBER);
-    SetWindowLongPtrW(C(SC_UNMUTE), GWL_STYLE, GetWindowLongPtrW(C(SC_UNMUTE), GWL_STYLE) | ES_NUMBER);
     SetWindowLongPtrW(C(SC_POLL), GWL_STYLE, GetWindowLongPtrW(C(SC_POLL), GWL_STYLE) | ES_NUMBER);
 }
 static LRESULT CALLBACK settings_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -527,6 +524,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             static const int dk[PC_NKEYS] = { VK_F16, VK_F17, VK_F18, VK_F19, 0, 0, VK_F22, VK_F23, VK_F24 };
             for (int k = 0; k < PC_NKEYS; k++) SendMessageW(C(SC_HK0 + k), HKM_SETHOTKEY, key_to_hk(dk[k]), 0);
         }
+        else if (id == SC_UPDNOW) update_check(1);
         else if (id == SC_OPENDATA) { CreateDirectoryW(g_data, NULL); ShellExecuteW(h, L"open", g_data, NULL, NULL, SW_SHOWNORMAL); }
         return 0;
     }

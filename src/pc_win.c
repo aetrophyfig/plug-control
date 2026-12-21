@@ -22,6 +22,7 @@
 #include <string.h>
 #include "pc_engine.h"
 #include "pc_install.h"
+#include "pc_version.h"
 
 #ifndef WINHTTP_OPTION_DECOMPRESSION
 #define WINHTTP_OPTION_DECOMPRESSION 118
@@ -60,7 +61,7 @@
 #define TIMER_VOLWHEEL 8
 #define TIMER_NPSOON  9
 #define BG_CHECK_MS   5000   /* plug status is checked this often, panel open or not */
-enum { ID_OPEN = 100, ID_RELOAD, ID_STARTUP, ID_SIGNIN, ID_SIGNOUT, ID_UNINSTALL, ID_QUIT /* 106: setup.exe sends this */, ID_SETTINGS = 110 };
+enum { ID_OPEN = 100, ID_RELOAD, ID_STARTUP, ID_SIGNIN, ID_SIGNOUT, ID_UNINSTALL, ID_QUIT /* 106: setup.exe sends this */, ID_SETTINGS = 110, ID_UPDATE };
 enum { IDC_TEXT = 300, IDC_EDIT, IDC_CONTINUE, IDC_REOPEN, IDC_CANCEL, IDC_STATUS };
 
 /* ---------- globals ---------- */
@@ -1302,6 +1303,7 @@ static void show_menu(int x, int y) {
     SetMenuDefaultItem(m, ID_OPEN, FALSE);
     AppendMenuW(m, MF_STRING | (g_m.phase == PH_READY ? 0 : MF_GRAYED), ID_RELOAD, L"Refresh plug list");
     AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings...");
+    AppendMenuW(m, MF_STRING, ID_UPDATE, L"Check for updates");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (startup_enabled() ? MF_CHECKED : 0), ID_STARTUP, L"Start with Windows");
     AppendMenuW(m, MF_STRING, ID_SIGNIN, signed_in ? L"Sign in again..." : L"Sign in...");
@@ -1330,7 +1332,7 @@ static void quit_app(void) {
 #define TOAST_CLASS    L"PlugControlToast"
 #define TOAST_SLIDE_MS 200
 #define TOAST_FRAME_MS 15
-enum { HK_TOGGLE0 = 1, HK_VOLDOWN = HK_TOGGLE0 + PC_HOTKEYS, HK_VOLUP, HK_MUTE };   /* hotkey id = HK_TOGGLE0 + index into hk_key */
+enum { HK_TOGGLE0 = 1, HK_VOLDOWN = HK_TOGGLE0 + PC_HOTKEYS, HK_VOLUP, HK_PRESS };   /* hotkey id = HK_TOGGLE0 + index into hk_key */
 static HWND g_toast;
 static unsigned g_toast_seen;
 static int g_ts_kind, g_ts_from, g_ts_to, g_ts_state, g_ts_dpi = 96, g_ts_w, g_ts_h, g_ts_gap;   /* state: 0 hidden, 1 sliding up, 2 showing, 3 sliding down */
@@ -1586,6 +1588,7 @@ static void model_changed(void) {
     }
     (void)prev_phase;
 }
+#include "pc_update.c"
 #include "pc_setwin.c"
 
 static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1605,6 +1608,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_MODEL: model_changed(); return 0;
     case WM_APP_SHOW: popup_show(); return 0;
+    case WM_APP_UPDATE: update_result((upd_msg *)lp); return 0;
     case WM_WTSSESSION_CHANGE:
         if (wp == WTS_SESSION_LOCK) { g_locked = 1; g_locked_since_check = GetTickCount64(); popup_hide(); }
         else if (wp == WTS_SESSION_UNLOCK) { g_locked = 0; pc_post(g_eng, J_STATES); }
@@ -1622,7 +1626,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (id >= HK_TOGGLE0 && id < HK_TOGGLE0 + PC_HOTKEYS) pc_hotkey_toggle(g_eng, id - HK_TOGGLE0);
         else if (id == HK_VOLDOWN) pc_knob_turn(g_eng, -1);
         else if (id == HK_VOLUP) pc_knob_turn(g_eng, 1);
-        else if (id == HK_MUTE) pc_knob_mute(g_eng);
+        else if (id == HK_PRESS) pc_knob_press(g_eng);
         return 0;
     }
     case WM_ACTIVATE:
@@ -1791,6 +1795,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if ((HWND)lp != h && (g_dragging || g_drag_cand >= 0)) { drag_cancel(); InvalidateRect(h, NULL, FALSE); }
         return 0;
     case WM_TIMER:
+        if (update_timer(wp)) return 0;
         if (wp == TIMER_TICK) {
             if (g_dragging) return 0;          /* don't swap the list out from under a drag */
             pc_snapshot(g_eng, &g_m);
@@ -1835,6 +1840,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (id == ID_UNINSTALL) { popup_hide(); uninstall(); }
         else if (id == ID_QUIT) quit_app();
         else if (id == ID_SETTINGS) settings_open();
+        else if (id == ID_UPDATE) update_check(1);
         return 0;
     }
     case WM_DPICHANGED: return 0;      /* the pop-up is laid out for the tray's monitor each time it opens */
@@ -1961,7 +1967,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     g_eng = pc_engine_new(&p);
     g_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_eng || !g_wake) return 1;
-    p_log(NULL, "NOTE Plug Control 1.8.0 tray started");
+    p_log(NULL, "NOTE Plug Control " PC_VERSION " tray started");
     g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);   /* default stack: WinHTTP/TLS may need it */
     if (!g_thread) return 1;
 
@@ -1969,6 +1975,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     WTSRegisterSessionNotification(g_hwnd, NOTIFY_FOR_THIS_SESSION);
     SetTimer(g_hwnd, TIMER_HOURLY, 3600 * 1000, NULL);
     SetTimer(g_hwnd, TIMER_BG, BG_CHECK_MS, NULL);
+    update_start(cmdline);
     pc_post(g_eng, J_STARTUP);
     if (!cmdline || !wcsstr(cmdline, L"--startup")) PostMessageW(g_hwnd, WM_APP_SHOW, 0, 0);
 

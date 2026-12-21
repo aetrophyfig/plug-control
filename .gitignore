@@ -5,3 +5,4 @@ dist/
 login.json
 settings.json
 *.log
+!update/*.exe

@@ -1,9 +1,10 @@
 #include <windows.h>
+#include "pc_version.h"
 1 ICON "plug.ico"
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,8,0,0
-PRODUCTVERSION 1,8,0,0
+FILEVERSION PC_VER_MAJ,PC_VER_MIN,PC_VER_PAT,0
+PRODUCTVERSION PC_VER_MAJ,PC_VER_MIN,PC_VER_PAT,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,8 +14,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Plug Control"
       VALUE "ProductName", "Plug Control"
-      VALUE "FileVersion", "1.8.0.0"
-      VALUE "ProductVersion", "1.8.0.0"
+      VALUE "FileVersion", PC_VERSION_RC
+      VALUE "ProductVersion", PC_VERSION_RC
       VALUE "OriginalFilename", "PlugControl.exe"
       VALUE "InternalName", "PlugControl"
     END

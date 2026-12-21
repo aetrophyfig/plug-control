@@ -111,7 +111,7 @@ typedef struct {
     unsigned version;            /* bumped on every change */
 } pc_model;
 
-enum { J_NONE, J_STARTUP, J_STATES, J_SEND, J_RELOAD, J_LOGIN, J_SIGNOUT, J_REFRESH_IF_OLD, J_SAVE_ECHO, J_SAVE_ORDER, J_VOLUME, J_READ_VOLUME, J_SAVE_VOLSET, J_NOWPLAYING, J_MEDIA, J_TOGGLE, J_SAVE_MUTE, J_SAVE_SETTINGS };
+enum { J_NONE, J_STARTUP, J_STATES, J_SEND, J_RELOAD, J_LOGIN, J_SIGNOUT, J_REFRESH_IF_OLD, J_SAVE_ECHO, J_SAVE_ORDER, J_VOLUME, J_READ_VOLUME, J_SAVE_VOLSET, J_NOWPLAYING, J_MEDIA, J_TOGGLE, J_KNOB_PP, J_SAVE_SETTINGS };
 typedef struct {
     int type; char plug_id[80]; int on; char *text;
     uint64_t not_before;   /* commands: not before this mono ms (retry after a refusal) */
@@ -142,7 +142,8 @@ typedef struct {
     char hk_plug[PC_HOTKEYS][128];             /* plug (Alexa name) for each toggle key; "" = unused */
     int hk_key[PC_NKEYS];                      /* virtual key | (MOD_ flags << 8); 0 = no key */
     char knob_name[128];                       /* Echo name for the knob */
-    int knob_step, unmute_default;
+    int knob_step;
+    int auto_update;                           /* look for a new version on GitHub and install it */
     int toast_on, toast_len, toast_sound;      /* toast_len: 0 short, 1 normal, 2 long */
     int theme;                                 /* 0 follow Windows, 1 light, 2 dark */
     int poll_s;                                /* plug status check, seconds (5-60) */
@@ -152,11 +153,12 @@ typedef struct {
 void pc_get_settings(pc_engine *e, pc_settings *s);
 void pc_apply_settings(pc_engine *e, const pc_settings *s);   /* updates everything now and saves settings.json */
 
-/* keypad: F16-F19 toggle a plug (checks its status first), the knob steps one Echo's volume, its press mutes */
+/* keypad: F16-F19 toggle a plug (checks its status first), the knob steps one Echo's volume, its press plays / pauses */
 int  pc_hotkey_plug(pc_engine *e, int idx, char *out, size_t sz);   /* plug name for toggle key idx, 0 = key unused */
 void pc_hotkey_toggle(pc_engine *e, int idx);
 void pc_knob_turn(pc_engine *e, int dir);                           /* -1 down, +1 up; quick turns are gathered into one change */
-void pc_knob_mute(pc_engine *e);                                    /* mute: volume 0, remembering the old one; again: restore it */
+void pc_knob_press(pc_engine *e);                                   /* checks what the knob's Echo is playing, then pauses or plays */
+int  pc_busy(pc_engine *e);                                         /* a command is queued or on its way (an update waits for this) */
 void pc_post_media(pc_engine *e, const char *serial, int cmd);     /* PC_PLAY / PC_PAUSE / PC_NEXT / PC_PREV */
 int  pc_get_art(pc_engine *e, const char *url, unsigned char **data, size_t *n);  /* cover picture, if downloaded: caller frees */
 void pc_snapshot(pc_engine *e, pc_model *out);
@@ -176,6 +178,10 @@ int pc_probe_states(pc_engine *e, pc_probe *out);
 int pc_probe_command(pc_engine *e, const char *plug_name, int on, pc_probe *out);
 int pc_probe_command_via(pc_engine *e, const char *plug_name, int on, const char *echo_name, pc_probe *out);  /* echo_name NULL = usual Echo */
 int pc_read_plug(pc_engine *e, const char *plug_name);   /* 1 on, 0 off, -1 unknown, -2 not responding */
+
+/* updates: version compare and the update/latest.json file on GitHub */
+int pc_ver_cmp(const char *a, const char *b);   /* <0, 0, >0 like strcmp; "1.10.0" > "1.9.2" */
+int pc_parse_update(const char *json, char *ver, size_t vsz, char *file, size_t fsz, char *sha, size_t ssz, long *size);   /* 1 = valid */
 
 /* constants shared with tests */
 extern const char *PC_DEVICE_QUERY;

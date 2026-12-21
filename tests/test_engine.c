@@ -24,6 +24,8 @@ static int mock_on[3] = { 1, 0, 0 }, sc_track_plugs = 0;   /* Exhaust, Fan, Heat
 static int t_day = 20261221, t_min = 9 * 60;
 static int sc_ae_vol = 42, sc_ae_muted = 0, sc_track_vol = 0;   /* the fake AE Trophy Alexa's volume; tracking = commands change it */
 static int sc_np_only_group = 0, sc_np_none = 0, count_npcmd = 0;
+static const char *sc_np_state = "PLAYING";   /* what the fake Echo group is doing */
+static int sc_track_np = 0;                    /* tracking = play / pause commands change it */
 static int sc_preview_refuse_n = 0, sc_np_refuse_n = 0, count_np = 0, count_art = 0, count_sess = 0, sc_sess_403 = 0;   /* refuse the next n commands */
 static int count_exchange = 0, count_states = 0, count_preview = 0, count_register = 0, count_volread = 0;
 
@@ -156,11 +158,13 @@ static int f_http(void *c, const pc_http_req *rq, pc_http_resp *rs) {
         count_sess++;
         if (strcmp(host, "alexa.amazon.com") != 0) { setbody(rs, 404, ""); return 1; }
         if (sc_sess_403) { setbody(rs, 403, ""); return 1; }
-        setbody(rs, 200, "{\"mediaSessionList\":[{\"endpointList\":[{\"id\":{\"deviceSerialNumber\":\"G0AETROPHY\",\"deviceType\":\"A4ZXE0RM7LQ7A\"}},{\"id\":{\"deviceSerialNumber\":\"G090ROBERT\",\"deviceType\":\"A32DOYMUN6DTXA\"}},{\"__type\":\"NPClusterEndpoint:x\",\"clusterType\":\"CUSTOMER_MRM\",\"id\":{\"deviceSerialNumber\":\"GROUP1\",\"deviceType\":\"A3C9PE6TNYLTCH\"},\"memberList\":[]}],"
-                         "\"nowPlayingData\":{\"playerState\":\"PLAYING\",\"infoText\":{\"title\":\"Song Title\",\"subText1\":\"The Artist\",\"subText2\":\"Album\"},"
+        char sb[2000];
+        snprintf(sb, sizeof sb, "{\"mediaSessionList\":[{\"endpointList\":[{\"id\":{\"deviceSerialNumber\":\"G0AETROPHY\",\"deviceType\":\"A4ZXE0RM7LQ7A\"}},{\"id\":{\"deviceSerialNumber\":\"G090ROBERT\",\"deviceType\":\"A32DOYMUN6DTXA\"}},{\"__type\":\"NPClusterEndpoint:x\",\"clusterType\":\"CUSTOMER_MRM\",\"id\":{\"deviceSerialNumber\":\"GROUP1\",\"deviceType\":\"A3C9PE6TNYLTCH\"},\"memberList\":[]}],"
+                         "\"nowPlayingData\":{\"playerState\":\"%s\",\"infoText\":{\"title\":\"Song Title\",\"subText1\":\"The Artist\",\"subText2\":\"Album\"},"
                          "\"mainArt\":{\"largeUrl\":\"https://m.media-amazon.com/images/I/cover.jpg\",\"mediumUrl\":\"https://m.media-amazon.com/images/I/cover.jpg\"},"
                          "\"provider\":{\"providerName\":\"Amazon Music\"},\"transport\":{\"playPause\":\"ENABLED\",\"next\":\"ENABLED\",\"previous\":\"DISABLED\"}}},"
-                         "{\"endpointList\":null}]}");
+                         "{\"endpointList\":null}]}", sc_np_state);
+        setbody(rs, 200, sb);
         return 1;
     }
     if (!strncmp(p, "/api/np/player?deviceSerialNumber=G0AETROPHY&deviceType=A4ZXE0RM7LQ7A&screenWidth=1392&_=", 88)) {
@@ -179,6 +183,8 @@ static int f_http(void *c, const pc_http_req *rq, pc_http_resp *rs) {
         count_npcmd++;
         if (sc_np_none || (sc_np_only_group && !strstr(p, "GROUP1"))) { setbody(rs, 400, "{\"message\":\"no session\"}"); return 1; }
         if (sc_np_refuse_n > 0) { sc_np_refuse_n--; setbody(rs, 429, ""); return 1; }
+        if (sc_track_np && rq->body && strstr(rq->body, "PauseCommand")) sc_np_state = "PAUSED";
+        if (sc_track_np && rq->body && strstr(rq->body, "PlayCommand")) sc_np_state = "PLAYING";
         setbody(rs, 200, ""); return 1;
     }
     if (!strcmp(host, "m.media-amazon.com") && !strcmp(p, "/images/I/cover.jpg")) {
@@ -590,33 +596,46 @@ int main(void) {
       pc_knob_turn(E, 1); pump(); run_all();
       CHECK(count_volread == vr0 + 1 && sc_ae_vol == 45); }
 
-    printf("4g. knob press: mute, and back to the volume it had\n");
-    mark("mute");
-    clock_ms += 60000; sc_ae_vol = 64;
-    { int pv0 = count_preview;
-      pc_knob_mute(E); pump(); run_all();
+    printf("4g. knob press: looks at what is playing, then pauses or plays\n");
+    mark("play/pause");
+    clock_ms += 60000; sc_track_np = 1; sc_np_state = "PLAYING";
+    { int ss0 = count_sess, nc0 = count_npcmd;
+      pc_knob_press(E); pump(); run_all();
       pc_snapshot(E, &m);
-      CHECK(sc_ae_vol == 0 && count_preview == pv0 + 1);
-      CHECK(m.toast_kind == PC_TOAST_INFO && !strcmp(m.toast_text, "AE Trophy Alexa: muted"));
-      CHECK(strstr(files[file_idx("settings.json")][1], "\"mutePrev\":64") != NULL);
-      clock_ms += 2000;
-      pc_knob_mute(E); pump(); run_all();               /* silent now -> the old volume */
+      CHECK(count_sess == ss0 + 1 && count_npcmd == nc0 + 1 && !strcmp(sc_np_state, "PAUSED"));   /* read fresh, then one pause */
+      CHECK(m.toast_kind == PC_TOAST_INFO && !strcmp(m.toast_text, "AE Trophy Alexa: pausing"));
+      { cJSON *r = last_req("/api/np/command?deviceSerialNumber=GROUP1&deviceType=A3C9PE6TNYLTCH");
+        CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "PauseCommand")); }       /* to the group the music plays on */
+      clock_ms += 3000;
+      pc_knob_press(E); pump(); run_all();                 /* paused now: plays */
       pc_snapshot(E, &m);
-      CHECK(sc_ae_vol == 64 && !strcmp(m.toast_text, "AE Trophy Alexa: unmuted (volume 64)"));
-
-      clock_ms += 60000; sc_ae_vol = 50; pv0 = count_preview;   /* two presses before the volume came back: they cancel out */
-      pc_knob_mute(E); pc_knob_mute(E); pump(); run_all();
-      CHECK(count_preview == pv0 && sc_ae_vol == 50);
-
-      clock_ms += 60000; sc_ae_vol = 25; sc_ae_muted = 1;       /* muted from the Alexa app: un-mute keeps its volume */
-      pc_knob_mute(E); pump(); run_all();
+      CHECK(!strcmp(sc_np_state, "PLAYING") && !strcmp(m.toast_text, "AE Trophy Alexa: resuming"));
+      clock_ms += 3000; nc0 = count_npcmd; ss0 = count_sess;
+      pc_knob_press(E); pc_knob_press(E); pump(); run_all();   /* two presses before it was looked at: nothing */
+      CHECK(count_npcmd == nc0 && count_sess == ss0 && !strcmp(sc_np_state, "PLAYING"));
+      clock_ms += 3000;
+      sc_np_state = "PAUSED";                              /* paused from the Alexa app: the press still plays */
+      pc_knob_press(E); pump(); run_all();
+      CHECK(!strcmp(sc_np_state, "PLAYING"));
+      clock_ms += 3000;
+      sc_np_none = 1; sc_preview_rate = 1;                 /* nothing takes it and Amazon stays busy: a pop-up says so */
+      pc_knob_press(E); pump(); run_all();
       pc_snapshot(E, &m);
-      CHECK(sc_ae_vol == 25 && !strcmp(m.toast_text, "AE Trophy Alexa: unmuted (volume 25)"));
-      sc_ae_muted = 0;
-
-      clock_ms += 60000; sc_ae_vol = 70;                /* a turn while a mute is waiting for the read: the turn wins */
-      pc_knob_mute(E); pc_knob_turn(E, 1); pump(); run_all();
-      CHECK(sc_ae_vol == 75); }
+      CHECK(m.toast_kind == PC_TOAST_PROBLEM && !strcmp(m.toast_text, "AE Trophy Alexa: pause didn't go through"));
+      CHECK(!pc_busy(E));
+      sc_np_none = 0; sc_preview_rate = 0;
+      clock_ms += 3000;
+      sc_sess_403 = 1;                                     /* sessions refused: the older request still tells it */
+      pc_knob_press(E); pump(); run_all();
+      pc_snapshot(E, &m);
+      CHECK(!strcmp(sc_np_state, "PAUSED") && !strcmp(m.toast_text, "AE Trophy Alexa: pausing"));
+      sc_sess_403 = 0;
+      clock_ms += 60000; sc_net_down = 1;                  /* no internet and nothing recent: says it couldn't check */
+      pc_knob_press(E); pump(); run_all();
+      pc_snapshot(E, &m);
+      CHECK(m.toast_kind == PC_TOAST_PROBLEM && !strcmp(m.toast_text, "AE Trophy Alexa: couldn't check what's playing"));
+      sc_net_down = 0; }
+    sc_track_np = 0; sc_np_state = "PLAYING";
     sc_track_vol = 0;
 
 
@@ -627,7 +646,7 @@ int main(void) {
       pc_get_settings(E, &st);
       CHECK(st.nplugs == 4 && st.poll_s == 5 && st.gap_ms == 1500 && st.toast_on == 1 && st.toast_len == 1 && st.show_np == 1);
       CHECK(st.hk_key[0] == 0x7F && st.hk_key[3] == 0x82 && st.hk_key[4] == 0 && st.hk_key[6] == 0x85 && st.hk_key[8] == 0x87);
-      CHECK(st.knob_step == 5 && st.unmute_default == 30 && !strcmp(st.hk_plug[2], "Exhaust") && st.hk_plug[3][0] == 0);
+      CHECK(st.knob_step == 5 && st.auto_update == 1 && !strcmp(st.hk_plug[2], "Exhaust") && st.hk_plug[3][0] == 0);
       int ix = -1, ib = -1, ia = -1;
       for (int i = 0; i < st.nplugs; i++) { if (!strcmp(st.plugs[i].name, "Exhaust")) ix = i; if (!strcmp(st.plugs[i].name, "Death Bulb")) ib = i; }
       for (int i = 0; i < st.nechos; i++) if (!strcmp(st.echos[i].serial, "G0AETROPHY")) ia = i;
@@ -844,7 +863,7 @@ int main(void) {
 
     printf("9c. keypad settings: plug names, knob Echo and step come from settings.json\n");
     { const char *sj = "{\"amazonPage\":\"amazon.com\",\"language\":\"en-US\",\"trayChecked\":true,\"hotkeyPlugs\":[\"death\",\"nothing here\",\"EXHAUST\",\"\"],"
-                       "\"knobEcho\":\"ae trophy alexa\",\"knobStep\":2,\"mutePrev\":35}";
+                       "\"knobEcho\":\"ae trophy alexa\",\"knobStep\":2,\"mutePrev\":35,\"autoUpdate\":false}";
       f_write(NULL, "settings.json", sj, strlen(sj));
       pc_engine *E4 = pc_engine_new(&p); pc_engine *keep4 = E; E = E4;
       sc_track_vol = 1;
@@ -857,10 +876,8 @@ int main(void) {
       { int pv0 = count_preview;
         pc_hotkey_toggle(E, 2); run_all(); pc_snapshot(E, &m);            /* any capitals */
         CHECK(count_preview == pv0 + 1 && !strcmp(m.toast_text, "Exhaust: turning off")); }
-      clock_ms += 60000; sc_ae_vol = 0;                                    /* silent, and 35 was remembered from the last run */
-      pc_knob_mute(E); pump(); run_all(); pc_snapshot(E, &m);
-      CHECK(sc_ae_vol == 35 && !strcmp(m.toast_text, "AE Trophy Alexa: unmuted (volume 35)"));
-      clock_ms += 2000;
+      clock_ms += 60000; sc_ae_vol = 35;
+      { static pc_settings st9; pc_get_settings(E, &st9); CHECK(st9.auto_update == 0); }
       pc_knob_turn(E, 1); pump(); run_all();                               /* two points per click */
       CHECK(sc_ae_vol == 37);
       sc_track_vol = 0;
@@ -873,6 +890,18 @@ int main(void) {
         pc_knob_turn(E, 1); pump(); run_all(); pc_snapshot(E, &m);
         CHECK(m.toast_kind == PC_TOAST_PROBLEM && !strcmp(m.toast_text, "Ally's Echo is offline") && count_volread == vr0); }
       E = keep4; pc_engine_free(E5); }
+
+    printf("9d. updates: version compare and update/latest.json\n");
+    { CHECK(pc_ver_cmp("1.9.0", "1.8.0") > 0 && pc_ver_cmp("1.10.0", "1.9.2") > 0 && pc_ver_cmp("1.9.0", "1.9.0") == 0 && pc_ver_cmp("1.9", "1.9.0") == 0);
+      CHECK(pc_ver_cmp("2.0.0", "1.99.99") > 0 && pc_ver_cmp("junk", "0.0.1") < 0);
+      char v[32], f[256], h[80]; long n = 0;
+      const char *good = "{\"version\":\"1.9.1\",\"file\":\"update/PlugControlSetup.exe\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":300000}";
+      CHECK(pc_parse_update(good, v, sizeof v, f, sizeof f, h, sizeof h, &n) && !strcmp(v, "1.9.1") && !strcmp(f, "update/PlugControlSetup.exe") && n == 300000);
+      CHECK(!pc_parse_update("{\"version\":\"1.9.1\",\"file\":\"../x.exe\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":300000}", v, sizeof v, f, sizeof f, h, sizeof h, &n));
+      CHECK(!pc_parse_update("{\"version\":\"1.9.1\",\"file\":\"a?b=c\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":300000}", v, sizeof v, f, sizeof f, h, sizeof h, &n));
+      CHECK(!pc_parse_update("{\"version\":\"1.9.1\",\"file\":\"x.exe\",\"sha256\":\"0123\",\"size\":300000}", v, sizeof v, f, sizeof f, h, sizeof h, &n));
+      CHECK(!pc_parse_update("{\"version\":\"v1.9\",\"file\":\"x.exe\",\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"size\":300000}", v, sizeof v, f, sizeof f, h, sizeof h, &n));
+      CHECK(!pc_parse_update("not json", v, sizeof v, f, sizeof f, h, sizeof h, &n)); }
 
     printf("10. sign out\n");
     pc_post(E, J_SIGNOUT); run_all();

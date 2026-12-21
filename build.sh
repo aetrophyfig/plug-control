@@ -6,7 +6,7 @@ mkdir -p build
 CC=x86_64-w64-mingw32-gcc
 WFLAGS="-std=c11 -Wall -Wextra -Wshadow -Werror -Wno-unused-parameter -Wno-cast-function-type"
 DEFS="-DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -D__USE_MINGW_ANSI_STDIO=1"
-x86_64-w64-mingw32-windres -I res res/app.rc -O coff -o build/app_res.o
+x86_64-w64-mingw32-windres -I res -I src res/app.rc -O coff -o build/app_res.o
 $CC $WFLAGS $DEFS -Os -ffunction-sections -municode -mwindows -Ivendor -Isrc \
   src/pc_win.c src/pc_engine.c src/pc_core.c vendor/cJSON.c build/app_res.o -o build/PlugControl.exe \
   -s -Wl,--gc-sections -static-libgcc -lwinhttp -lcomctl32 -lgdi32 -lshell32 -ladvapi32 -lbcrypt -lole32 -luser32 -luuid -lmsimg32 -lcrypt32 -lwtsapi32 -lkernel32
@@ -19,13 +19,14 @@ ls -l build/PlugControl.exe
 # installer: setup.exe carries PlugControl.exe and README.txt
 cat > build/setup.rc <<RC
 #include <windows.h>
+#include "pc_version.h"
 1 ICON "$(pwd)/res/plug.ico"
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "$(pwd)/res/setup.manifest"
 101 RCDATA "$(pwd)/build/PlugControl.exe"
 102 RCDATA "$(pwd)/README.txt"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,8,0,0
-PRODUCTVERSION 1,8,0,0
+FILEVERSION PC_VER_MAJ,PC_VER_MIN,PC_VER_PAT,0
+PRODUCTVERSION PC_VER_MAJ,PC_VER_MIN,PC_VER_PAT,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -35,8 +36,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Plug Control setup"
       VALUE "ProductName", "Plug Control"
-      VALUE "FileVersion", "1.8.0.0"
-      VALUE "ProductVersion", "1.8.0.0"
+      VALUE "FileVersion", PC_VERSION_RC
+      VALUE "ProductVersion", PC_VERSION_RC
       VALUE "OriginalFilename", "PlugControlSetup.exe"
     END
   END
@@ -46,7 +47,7 @@ BEGIN
   END
 END
 RC
-x86_64-w64-mingw32-windres build/setup.rc -O coff -o build/setup_res.o
+x86_64-w64-mingw32-windres -I src build/setup.rc -O coff -o build/setup_res.o
 $CC $WFLAGS $DEFS -Os -ffunction-sections -municode -mwindows -Isrc src/setup.c build/setup_res.o -o build/PlugControlSetup.exe \
   -s -Wl,--gc-sections -static-libgcc -lcomctl32 -lgdi32 -lshell32 -ladvapi32 -lole32 -luser32 -luuid -lkernel32
 ls -l build/PlugControlSetup.exe

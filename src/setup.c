@@ -17,8 +17,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "pc_install.h"
+#include "pc_version.h"
 
-#define VERSION_W L"1.8.0"
+#define VERSION_W PC_VERSION_W
 #define RES_EXE 101
 #define RES_README 102
 enum { IDC_GO = 100, IDC_CANCEL_, IDC_STARTUP, IDC_DESKTOP, IDC_OPEN, IDC_REMOVEOLD };
@@ -149,6 +150,13 @@ static const wchar_t *install(int startup, int desktop, int remove_old) {
     return NULL;
 }
 
+static void launch(const wchar_t *args) {   /* starts the installed Plug Control */
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    wchar_t cmd[MAX_PATH + 64];
+    _snwprintf(cmd, MAX_PATH + 64, L"\"%ls\"%ls%ls", g_exe, args && *args ? L" " : L"", args ? args : L""); cmd[MAX_PATH + 63] = 0;
+    if (CreateProcessW(g_exe, cmd, NULL, NULL, FALSE, 0, NULL, g_dir, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+}
 static HWND add(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id, HFONT f) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, D(x), D(y), D(w), D(h), g_win, (HMENU)(INT_PTR)id, g_inst, NULL);
     if (c) SendMessageW(c, WM_SETFONT, (WPARAM)f, FALSE);
@@ -170,13 +178,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 EnableWindow(GetDlgItem(h, IDC_CANCEL_), TRUE);
                 return 0;
             }
-            if (open) {
-                STARTUPINFOW si; PROCESS_INFORMATION pi;
-                memset(&si, 0, sizeof si); si.cb = sizeof si;
-                wchar_t cmd[MAX_PATH + 4];
-                _snwprintf(cmd, MAX_PATH + 4, L"\"%ls\"", g_exe); cmd[MAX_PATH + 3] = 0;
-                if (CreateProcessW(g_exe, cmd, NULL, NULL, FALSE, 0, NULL, g_dir, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-            }
+            if (open) launch(NULL);
             MessageBoxW(h, g_update ? L"Plug Control is updated." :
                         L"Plug Control is installed.\n\nIt runs from the tray next to the clock, and you can start it from the Start menu. "
                         L"To remove it later: Settings > Apps > Installed apps > Plug Control > Uninstall.",
@@ -194,7 +196,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
-    (void)prev; (void)cmdline; (void)show;
+    (void)prev; (void)show;
     g_inst = inst;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     INITCOMMONCONTROLSEX icc; icc.dwSize = sizeof icc; icc.dwICC = ICC_STANDARD_CLASSES;
@@ -212,6 +214,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         startup_now = RegGetValueW(HKEY_CURRENT_USER, PCI_RUN_KEY, PCI_RUN_VALUE, RRF_RT_REG_SZ, NULL, v, &sz) == ERROR_SUCCESS; }
     wchar_t desk[MAX_PATH * 2];
     int desktop_now = pci_desktop_lnk(desk, MAX_PATH * 2) && file_exists(desk);
+    if (cmdline && wcsstr(cmdline, L"/update")) {   /* started by Plug Control's automatic update: no window, keep every choice */
+        const wchar_t *err = install(startup_now, desktop_now, 0);
+        launch(err ? L"--startup --update-failed" : L"--startup --updated");
+        CoUninitialize();
+        return err ? 1 : 0;
+    }
 
     POINT cp; GetCursorPos(&cp);
     HMONITOR mon = MonitorFromPoint(cp, MONITOR_DEFAULTTOPRIMARY);

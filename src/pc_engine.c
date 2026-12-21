@@ -63,12 +63,14 @@ struct pc_engine {
     char hk_plug[PC_HOTKEYS][128];   /* plug names for F16..F19; "" = key unused (settings "hotkeyPlugs") */
     char knob_name[128];             /* Echo the knob controls (settings "knobEcho"); "" or unknown = the command Echo */
     int knob_step;                   /* volume points per knob click (settings "knobStep") */
-    int mute_prev;                   /* volume to come back to when un-muting (settings "mutePrev") */
-    int knob_active, knob_mode, knob_wait, knob_from, knob_delta, knob_mute_n;
+    int knob_active, knob_wait, knob_from, knob_delta;
+    int kpp_n;                       /* knob presses not looked at yet (play / pause) */
+    char kpp_serial[80];
+    uint64_t np_ok_at;               /* mono ms of the last now-playing check that worked */
     uint64_t knob_last, knob_read_req;
     char klog[160];                  /* a line for the log, written after the lock is released */
     int hk_key[PC_NKEYS];            /* settings "hotkeyKeys" */
-    int unmute_default, toast_on, toast_len, toast_sound, theme, poll_s, gap_ms, debug_log, show_np;
+    int auto_update, toast_on, toast_len, toast_sound, theme, poll_s, gap_ms, debug_log, show_np;
     struct { char id[80], label[128]; int hidden, dot, auto_min, off_at; } popt[64];   /* settings "plugs" */
     int npopt;
     struct { char serial[80], label[128]; } elab[PC_MAXE];   /* settings "echoLabels" */
@@ -77,6 +79,7 @@ struct pc_engine {
     unsigned knob_read_gen, vol_reads;   /* vol_reads counts finished volume reads; vol_read_good = the latest one worked */
     int vol_read_good;
     char knob_serial[80];
+    int running;                 /* type of the job the worker is running now, 0 = none */
 };
 
 /* ---------- small helpers ---------- */
@@ -320,8 +323,8 @@ static void load_settings(pc_engine *e) {
     xstrlcpy(e->knob_name, kn ? kn : PC_DEFAULT_ECHO, sizeof e->knob_name);
     const cJSON *ks = cJSON_GetObjectItemCaseSensitive(e->settings, "knobStep");
     e->knob_step = cJSON_IsNumber(ks) && ks->valueint >= 1 && ks->valueint <= 25 ? ks->valueint : 5;
-    const cJSON *mp = cJSON_GetObjectItemCaseSensitive(e->settings, "mutePrev");
-    e->mute_prev = cJSON_IsNumber(mp) && mp->valueint >= 1 && mp->valueint <= 100 ? mp->valueint : 0;
+    cJSON_DeleteItemFromObjectCaseSensitive(e->settings, "mutePrev");       /* from 1.8.0, when the knob press muted */
+    cJSON_DeleteItemFromObjectCaseSensitive(e->settings, "unmuteVolume");
     const cJSON *kk = cJSON_GetObjectItemCaseSensitive(e->settings, "hotkeyKeys");
     key_defaults(e);
     if (cJSON_IsArray(kk))
@@ -331,7 +334,7 @@ static void load_settings(pc_engine *e) {
         }
     #define NUMSET(key, dflt, lo, hi) jnum_set(e->settings, key, dflt, lo, hi)
     #define BOOLSET(key, dflt) jbool_set(e->settings, key, dflt)
-    e->unmute_default = NUMSET("unmuteVolume", 30, 1, 100);
+    e->auto_update = BOOLSET("autoUpdate", 1);
     e->toast_on = BOOLSET("toasts", 1);
     e->toast_len = NUMSET("toastLength", 1, 0, 2);
     e->toast_sound = BOOLSET("toastSound", 0);
@@ -1197,22 +1200,29 @@ static void np_log(pc_engine *e, const char *what, int r, const cJSON *res) {
 }
 /* What the Echos with volume sliders are playing. Like Home Assistant's library (aioamazondevices):
    one list-media-sessions request returns the sessions of all Echos. If that fails, the older
-   alexa-remote2 getPlayerInfo() request is used for each Echo. */
-static void run_nowplaying(pc_engine *e) {
-    struct { char serial[80], type[48]; } list[PC_MAXV];
-    int n = 0;
+   alexa-remote2 getPlayerInfo() request is used for each Echo.
+   must = an Echo that has to be looked at now (the knob's), even if it has no slider and it is not yet time.
+   Returns 1 when must's playback was read (or, with no must, anything was), 0 if not, -1 signed out. */
+static int np_fetch(pc_engine *e, const char *must) {
+    struct { char serial[80], type[48]; } list[PC_MAXV + 1];
+    int n = 0, got_must = 0;
     L(e);
-    int ok = e->m.phase == PH_READY && now(e) - e->np_last >= 9500;   /* song info: every 10 s while the panel is open */
-    for (int k = 0; ok && k < e->m.nvol && n < PC_MAXV; k++) {
+    int ok = e->m.phase == PH_READY && (must || now(e) - e->np_last >= 9500);   /* song info: every 10 s while the panel is open */
+    if (ok && must) {
+        int i = echo_index(&e->m, must);
+        if (i < 0 || !e->m.echos[i].online) ok = 0;
+        else { xstrlcpy(list[0].serial, e->m.echos[i].serial, sizeof list[0].serial); xstrlcpy(list[0].type, e->m.echos[i].type, sizeof list[0].type); n = 1; }
+    }
+    for (int k = 0; ok && k < e->m.nvol && n < PC_MAXV + 1; k++) {
         const pc_echo *ec = &e->m.echos[e->m.vol_echo[k]];
-        if (!ec->online) continue;
+        if (!ec->online || (must && !strcmp(ec->serial, must))) continue;
         xstrlcpy(list[n].serial, ec->serial, sizeof list[n].serial);
         xstrlcpy(list[n].type, ec->type, sizeof list[n].type);
         n++;
     }
     if (ok) e->np_last = now(e);
     U(e);
-    if (!ok || !n) return;
+    if (!ok || !n) return 0;
     char host[96], path[300], want_art[PC_MAXV][400];
     memset(want_art, 0, sizeof want_art);
     snprintf(host, sizeof host, "alexa.%s", e->page);
@@ -1221,7 +1231,7 @@ static void run_nowplaying(pc_engine *e) {
         snprintf(path, sizeof path, "/api/np/list-media-sessions?deviceSerialNumber=%s&deviceType=%s", list[k].serial, list[k].type);
         cJSON *res = NULL;
         int r = api(e, host, "GET", path, NULL, 10000, &res);
-        if (r == R_LOGIN) { go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); return; }
+        if (r == R_LOGIN) { go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); return -1; }
         np_log(e, "sessions", r, res);
         if (r == R_OK && cJSON_IsObject(res)) {
             done = 1;
@@ -1246,8 +1256,9 @@ static void run_nowplaying(pc_engine *e) {
                  list[k].serial, list[k].type, e->p.wall_ms(e->p.ctx));
         cJSON *res = NULL;
         int r = api(e, NULL, "GET", path, NULL, 10000, &res);
-        if (r == R_LOGIN) { go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); return; }
+        if (r == R_LOGIN) { go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); return -1; }
         np_log(e, "player", r, res);
+        if (r == R_OK && k == 0) got_must = 1;
         if (r == R_OK) apply_np(e, list[k].serial, cJSON_GetObjectItemCaseSensitive(res, "playerInfo"), 0, want_art[k], sizeof want_art[k], NULL);
         cJSON_Delete(res);
     }
@@ -1257,8 +1268,10 @@ static void run_nowplaying(pc_engine *e) {
         for (int j = 0; j < k; j++) if (!strcmp(want_art[j], want_art[k])) dup = 1;
         if (want_art[k][0] && !dup) fetch_art(e, want_art[k]);
     }
-}
-static void media_result(pc_engine *e, const char *serial, int ok, int cmd, const char *msg) {
+    if (done) got_must = 1;
+    if (got_must) { L(e); e->np_ok_at = now(e); U(e); }
+    return got_must || (!must && done);
+}static void media_result(pc_engine *e, const char *serial, int ok, int cmd, const char *msg) {
     L(e);
     int i = echo_index(&e->m, serial);
     if (i >= 0) {
@@ -1331,8 +1344,11 @@ static void run_media(pc_engine *e, const pc_job *job) {
         }
     }
     e->next_send_ok = now(e) + (uint64_t)e->gap_ms;
+    int requeued = 0;
+    if (r != R_OK && r != R_LOGIN && job->hot && !(r == R_RATE && (requeued = requeue_retry(e, job))))
+        say(e, PC_TOAST_PROBLEM, "%s: %s didn't go through", elabel(&ec), cmd == PC_PAUSE ? "pause" : cmd == PC_PLAY ? "play" : "that");
     if (r == R_OK) media_result(e, serial, 1, cmd, "");
-    else if (r == R_RATE && requeue_retry(e, job)) media_result(e, serial, 0, cmd, "Amazon is busy. Retrying...");
+    else if (r == R_RATE && (requeued || (!job->hot && requeue_retry(e, job)))) media_result(e, serial, 0, cmd, "Amazon is busy. Retrying...");
     else if (r == R_RATE) media_result(e, serial, 0, cmd, "Amazon stayed busy, so that didn't go through. Try again in a minute.");
     else if (r == R_NET) media_result(e, serial, 0, cmd, "Could not reach Amazon.");
     else if (r == R_LOGIN) { media_result(e, serial, 0, cmd, ""); go_signed_out(e, "Your Amazon sign-in has expired. Please sign in again."); }
@@ -1399,6 +1415,47 @@ static int find_plug_by_name(const pc_model *m, const char *name) {   /* exact (
     for (int i = 0; i < m->nplugs; i++) if (m->plugs[i].label[0] && ci_cmp(m->plugs[i].label, name) == 0) return i;
     for (int i = 0; i < m->nplugs; i++) if (ci_contains(m->plugs[i].name, name)) { hit = i; cnt++; }
     return cnt == 1 ? hit : -1;
+}
+static void post_media_locked(pc_engine *e, const char *serial, int cmd, int hot);
+/* the knob was pressed: look at what its Echo is playing right now, then pause it or play it */
+static void run_knob_pp(pc_engine *e) {
+    char serial[80], name[128] = "", msg[160];
+    int n, i, queued = -1;
+    L(e);
+    n = e->kpp_n; e->kpp_n = 0;
+    xstrlcpy(serial, e->kpp_serial, sizeof serial);
+    i = echo_index(&e->m, serial);
+    if (i >= 0) xstrlcpy(name, elabel(&e->m.echos[i]), sizeof name);
+    for (int q = 0; q < e->qn; q++)
+        if (e->q[q].type == J_MEDIA && !strcmp(e->q[q].plug_id, serial) && (e->q[q].on == PC_PLAY || e->q[q].on == PC_PAUSE)) queued = q;
+    if ((n & 1) && i >= 0 && queued >= 0) {      /* a play or pause is still on its way: this press asks for the other one */
+        int cmd = e->q[queued].on == PC_PLAY ? PC_PAUSE : PC_PLAY;
+        e->q[queued].on = cmd; e->q[queued].first_ms = 0; e->q[queued].tries = 0; e->q[queued].hot = 1;
+        snprintf(msg, sizeof msg, "%s: %s", name, cmd == PC_PAUSE ? "pausing" : "resuming");
+        toast_locked(e, PC_TOAST_INFO, msg, -1, -1);
+        e->m.version++;
+    }
+    U(e);
+    if (!(n & 1) || i < 0) return;               /* pressed an even number of times before it was looked at: nothing to do */
+    if (queued >= 0) { LOG("NOTE knob press: %s, the waiting command flipped", name); notify(e); if (e->p.wake) e->p.wake(e->p.ctx); return; }
+    int r = np_fetch(e, serial);
+    if (r < 0) { say(e, PC_TOAST_PROBLEM, "Sign in to Amazon again"); return; }
+    L(e);
+    i = echo_index(&e->m, serial);
+    int fresh = r > 0 || (e->np_ok_at && now(e) - e->np_ok_at < KNOB_FRESH_MS);
+    int st = i >= 0 ? e->m.echos[i].np_state : 0;
+    if (i >= 0 && fresh) {
+        int cmd = st == 1 ? PC_PAUSE : PC_PLAY;
+        post_media_locked(e, serial, cmd, 1);
+        snprintf(msg, sizeof msg, "%s: %s", name, cmd == PC_PAUSE ? "pausing" : "resuming");
+        toast_locked(e, PC_TOAST_INFO, msg, -1, -1);
+        snprintf(e->klog, sizeof e->klog, "NOTE knob press: %.100s is %s, sending %s", name, st == 1 ? "playing" : st == 2 ? "paused" : "not playing", cmd == PC_PAUSE ? "pause" : "play");
+    }
+    U(e);
+    if (i < 0) return;
+    if (!fresh) { say(e, PC_TOAST_PROBLEM, "%s: couldn't check what's playing", name); return; }
+    notify(e);
+    if (e->p.wake) e->p.wake(e->p.ctx);
 }
 static void run_toggle(pc_engine *e, const pc_job *job) {
     int idx = job->on;
@@ -1768,7 +1825,7 @@ pc_engine *pc_engine_new(const pc_platform *p) {
     key_defaults(e);
     xstrlcpy(e->knob_name, PC_DEFAULT_ECHO, sizeof e->knob_name);
     e->knob_step = 5;
-    e->unmute_default = 30; e->toast_on = 1; e->toast_len = 1; e->poll_s = 5; e->gap_ms = SEND_GAP_MS; e->show_np = 1;
+    e->auto_update = 1; e->toast_on = 1; e->toast_len = 1; e->poll_s = 5; e->gap_ms = SEND_GAP_MS; e->show_np = 1;
     return e;
 }
 void pc_engine_free(pc_engine *e) {
@@ -1839,22 +1896,27 @@ static void knob_show(pc_engine *e) {   /* lock held: the volume pop-up */
     const char *nm = i >= 0 ? elabel(&e->m.echos[i]) : "Echo";
     toast_locked(e, PC_TOAST_VOLUME, nm, e->knob_wait ? -1 : e->knob_from, e->knob_wait ? -1 : knob_target(e));
 }
-static int knob_begin(pc_engine *e, int mode, int dir) {   /* lock held; 0 = refused (a pop-up says why) */
+static int knob_echo_check(pc_engine *e) {   /* lock held: the knob's Echo, or -1 (a pop-up says why) */
     int i = knob_echo_idx(e);
-    if (e->m.phase != PH_READY) { toast_locked(e, PC_TOAST_PROBLEM, "Not connected to Alexa", -1, -1); return 0; }
-    if (i < 0) { toast_locked(e, PC_TOAST_PROBLEM, "No Echo found for the knob", -1, -1); return 0; }
-    pc_echo *ec = &e->m.echos[i];
-    if (!ec->online) {
+    if (e->m.phase != PH_READY) { toast_locked(e, PC_TOAST_PROBLEM, "Not connected to Alexa", -1, -1); return -1; }
+    if (i < 0) { toast_locked(e, PC_TOAST_PROBLEM, "No Echo found for the knob", -1, -1); return -1; }
+    if (!e->m.echos[i].online) {
         char msg[160];
-        snprintf(msg, sizeof msg, "%s is offline", elabel(ec));
+        snprintf(msg, sizeof msg, "%s is offline", elabel(&e->m.echos[i]));
         toast_locked(e, PC_TOAST_PROBLEM, msg, -1, -1);
-        return 0;
+        return -1;
     }
+    return i;
+}
+static int knob_begin(pc_engine *e, int dir) {   /* lock held; 0 = refused (a pop-up says why) */
+    int i = knob_echo_check(e);
+    if (i < 0) return 0;
+    pc_echo *ec = &e->m.echos[i];
     uint64_t t = now(e);
     if (!(e->knob_active && !strcmp(e->knob_serial, ec->serial))) {
         e->knob_active = 1;
         xstrlcpy(e->knob_serial, ec->serial, sizeof e->knob_serial);
-        e->knob_delta = 0; e->knob_mute_n = 0;
+        e->knob_delta = 0;
         if (ec->volume >= 0 && (ec->vsending || (ec->vol_at && t - ec->vol_at < KNOB_FRESH_MS))) {
             e->knob_from = ec->volume; e->knob_wait = 0;      /* we know it (or it is being set right now) */
         } else {
@@ -1863,52 +1925,38 @@ static int knob_begin(pc_engine *e, int mode, int dir) {   /* lock held; 0 = ref
             post_locked(e, J_READ_VOLUME);
         }
     }
-    e->knob_mode = mode;
     e->knob_last = t;
-    if (mode == 0) { e->knob_delta += dir * e->knob_step; knob_show(e); }
-    else e->knob_mute_n++;
+    e->knob_delta += dir * e->knob_step;
+    knob_show(e);
     e->m.version++;
     return 1;
 }
 void pc_knob_turn(pc_engine *e, int dir) {
     if (!dir) return;
     L(e);
-    int ok = knob_begin(e, 0, dir > 0 ? 1 : -1);
+    int ok = knob_begin(e, dir > 0 ? 1 : -1);
     U(e);
     notify(e);
     if (ok && e->p.wake) e->p.wake(e->p.ctx);
 }
-void pc_knob_mute(pc_engine *e) {
+void pc_knob_press(pc_engine *e) {
     L(e);
-    int ok = knob_begin(e, 1, 0);
+    int i = knob_echo_check(e);
+    if (i >= 0) {
+        if (strcmp(e->kpp_serial, e->m.echos[i].serial) != 0) { e->kpp_n = 0; xstrlcpy(e->kpp_serial, e->m.echos[i].serial, sizeof e->kpp_serial); }
+        e->kpp_n++;
+        post_locked(e, J_KNOB_PP);
+    }
+    e->m.version++;
     U(e);
     notify(e);
-    if (ok && e->p.wake) e->p.wake(e->p.ctx);
+    if (i >= 0 && e->p.wake) e->p.wake(e->p.ctx);
 }
 static void knob_stop(pc_engine *e, const char *what, const char *name) {   /* lock held */
     char msg[160];
     snprintf(msg, sizeof msg, "%s: %s", name, what);
     toast_locked(e, PC_TOAST_PROBLEM, msg, -1, -1);
-    e->knob_active = 0; e->knob_wait = 0; e->knob_delta = 0; e->knob_mute_n = 0;
-}
-static void knob_commit_mute(pc_engine *e, pc_echo *ec) {   /* lock held: the knob was pressed */
-    int odd = e->knob_mute_n & 1, cur = e->knob_from;
-    char msg[160];
-    e->knob_active = 0; e->knob_mute_n = 0;
-    if (!odd) return;                                   /* pressed twice while we were still reading: nothing to do */
-    if (cur == 0 || ec->muted) {                        /* silent now: bring it back */
-        int back = cur > 0 ? cur : e->mute_prev > 0 ? e->mute_prev : e->unmute_default;
-        post_volume_locked(e, ec->serial, back, 1);
-        snprintf(msg, sizeof msg, "%s: unmuted (volume %d)", elabel(ec), back);
-        snprintf(e->klog, sizeof e->klog, "NOTE knob: unmute %s -> %d", ec->name, back);
-    } else {
-        e->mute_prev = cur;
-        post_locked(e, J_SAVE_MUTE);
-        post_volume_locked(e, ec->serial, 0, 1);
-        snprintf(msg, sizeof msg, "%s: muted", elabel(ec));
-        snprintf(e->klog, sizeof e->klog, "NOTE knob: mute %s (was %d)", ec->name, cur);
-    }
-    toast_locked(e, PC_TOAST_INFO, msg, -1, -1);
+    e->knob_active = 0; e->knob_wait = 0; e->knob_delta = 0;
 }
 /* lock held. Finishes what the knob started once the volume is known and the turning has paused.
    Returns how long until it needs looking at again (0 = nothing waiting); *changed = the model changed. */
@@ -1921,10 +1969,9 @@ static uint64_t knob_service(pc_engine *e, uint64_t t, int *changed) {
         if (e->vol_reads == e->knob_read_gen && t - e->knob_read_req < KNOB_READ_TIMEOUT_MS) return KNOB_READ_TIMEOUT_MS - (t - e->knob_read_req);
         if (e->vol_reads == e->knob_read_gen || !e->vol_read_good || ec->volume < 0) { knob_stop(e, "couldn't read the volume", elabel(ec)); *changed = 1; return 0; }
         e->knob_from = ec->volume; e->knob_wait = 0;      /* the read is back */
-        if (e->knob_mode == 0) knob_show(e);
+        knob_show(e);
         *changed = 1;
     }
-    if (e->knob_mode == 1) { knob_commit_mute(e, ec); *changed = 1; return 0; }
     uint64_t since = t - e->knob_last;
     if (since < KNOB_DEBOUNCE_MS) return KNOB_DEBOUNCE_MS - since;
     int to = knob_target(e), from = e->knob_from;
@@ -1933,13 +1980,6 @@ static uint64_t knob_service(pc_engine *e, uint64_t t, int *changed) {
     *changed = 1;
     return 0;
 }
-static void run_save_mute(pc_engine *e) {
-    L(e); int v = e->mute_prev; U(e);
-    cJSON_DeleteItemFromObjectCaseSensitive(e->settings, "mutePrev");
-    cJSON_AddNumberToObject(e->settings, "mutePrev", v);
-    save_json(e, "settings.json", e->settings);
-}
-
 /* ---------- the Settings window ---------- */
 void pc_get_settings(pc_engine *e, pc_settings *st) {
     memset(st, 0, sizeof *st);
@@ -1969,7 +2009,7 @@ void pc_get_settings(pc_engine *e, pc_settings *st) {
     memcpy(st->hk_plug, e->hk_plug, sizeof st->hk_plug);
     memcpy(st->hk_key, e->hk_key, sizeof st->hk_key);
     xstrlcpy(st->knob_name, e->knob_name, sizeof st->knob_name);
-    st->knob_step = e->knob_step; st->unmute_default = e->unmute_default;
+    st->knob_step = e->knob_step; st->auto_update = e->auto_update;
     st->toast_on = e->toast_on; st->toast_len = e->toast_len; st->toast_sound = e->toast_sound;
     st->theme = e->theme; st->poll_s = e->poll_s; st->gap_ms = e->gap_ms; st->debug_log = e->debug_log;
     U(e);
@@ -2017,7 +2057,7 @@ void pc_apply_settings(pc_engine *e, const pc_settings *st) {
     for (int k = 0; k < PC_NKEYS; k++) e->hk_key[k] = st->hk_key[k] >= 0 && st->hk_key[k] < 0x10000 ? st->hk_key[k] : 0;
     xstrlcpy(e->knob_name, st->knob_name, sizeof e->knob_name);
     e->knob_step = clampi(st->knob_step, 1, 25);
-    e->unmute_default = clampi(st->unmute_default, 1, 100);
+    e->auto_update = st->auto_update ? 1 : 0;
     e->toast_on = st->toast_on ? 1 : 0; e->toast_len = clampi(st->toast_len, 0, 2); e->toast_sound = st->toast_sound ? 1 : 0;
     e->theme = clampi(st->theme, 0, 2);
     e->poll_s = clampi(st->poll_s, 5, 60);
@@ -2068,7 +2108,7 @@ static void run_save_settings(pc_engine *e) {
     jset(S_, "hotkeyKeys", hk);
     jset(S_, "knobEcho", cJSON_CreateString(st.knob_name));
     jset(S_, "knobStep", cJSON_CreateNumber(st.knob_step));
-    jset(S_, "unmuteVolume", cJSON_CreateNumber(st.unmute_default));
+    jset(S_, "autoUpdate", cJSON_CreateBool(st.auto_update));
     jset(S_, "toasts", cJSON_CreateBool(st.toast_on));
     jset(S_, "toastLength", cJSON_CreateNumber(st.toast_len));
     jset(S_, "toastSound", cJSON_CreateBool(st.toast_sound));
@@ -2104,21 +2144,24 @@ void pc_set_volume_echos(pc_engine *e, const char *const *serials, int n) {
     notify(e);
     pc_post(e, J_SAVE_VOLSET);
 }
-void pc_post_media(pc_engine *e, const char *serial, int cmd) {
-    if (!serial || !*serial || cmd < PC_PLAY || cmd > PC_PREV) return;
-    L(e);
+static void post_media_locked(pc_engine *e, const char *serial, int cmd, int hot) {   /* lock held */
     int found = 0;
     for (int i = 0; i < e->qn; i++)
-        if (e->q[i].type == J_MEDIA && !strcmp(e->q[i].plug_id, serial)) { e->q[i].on = cmd; e->q[i].first_ms = 0; e->q[i].tries = 0; found = 1; }
+        if (e->q[i].type == J_MEDIA && !strcmp(e->q[i].plug_id, serial)) { e->q[i].on = cmd; e->q[i].first_ms = 0; e->q[i].tries = 0; e->q[i].hot = hot; found = 1; }
     if (!found && e->qn < (int)(sizeof e->q / sizeof *e->q)) {
         pc_job *j = &e->q[e->qn++];
         memset(j, 0, sizeof *j);
-        j->type = J_MEDIA; j->on = cmd;
+        j->type = J_MEDIA; j->on = cmd; j->hot = hot;
         xstrlcpy(j->plug_id, serial, sizeof j->plug_id);
     }
     int i = echo_index(&e->m, serial);
     if (i >= 0) { e->m.echos[i].np_sending = 1; e->m.echos[i].vmsg[0] = 0; }
     e->m.version++;
+}
+void pc_post_media(pc_engine *e, const char *serial, int cmd) {
+    if (!serial || !*serial || cmd < PC_PLAY || cmd > PC_PREV) return;
+    L(e);
+    post_media_locked(e, serial, cmd, 0);
     U(e);
     notify(e);
     if (e->p.wake) e->p.wake(e->p.ctx);
@@ -2312,7 +2355,20 @@ int pc_next_job(pc_engine *e, pc_job *job, uint64_t *wait_ms) {
     if (kchg) notify(e);
     return r;
 }
+int pc_busy(pc_engine *e) {
+    L(e);
+    int b = e->knob_active || e->kpp_n > 0;
+    int ty = e->running;
+    if (ty == J_SEND || ty == J_VOLUME || ty == J_MEDIA || ty == J_TOGGLE || ty == J_KNOB_PP || ty == J_LOGIN) b = 1;
+    for (int i = 0; i < e->qn; i++) {
+        ty = e->q[i].type;
+        if (ty == J_SEND || ty == J_VOLUME || ty == J_MEDIA || ty == J_TOGGLE || ty == J_KNOB_PP || ty == J_LOGIN) b = 1;
+    }
+    U(e);
+    return b;
+}
 void pc_run_job(pc_engine *e, pc_job *job) {
+    L(e); e->running = job->type; U(e);
     switch (job->type) {
     case J_STARTUP: run_startup(e); break;
     case J_STATES: run_states(e); break;
@@ -2326,15 +2382,16 @@ void pc_run_job(pc_engine *e, pc_job *job) {
     case J_VOLUME: run_volume(e, job); break;
     case J_READ_VOLUME: run_read_volume(e); break;
     case J_SAVE_VOLSET: run_save_volset(e); break;
-    case J_NOWPLAYING: run_nowplaying(e); break;
+    case J_NOWPLAYING: np_fetch(e, NULL); break;
     case J_MEDIA: run_media(e, job); break;
     case J_TOGGLE: run_toggle(e, job); break;
-    case J_SAVE_MUTE: run_save_mute(e); break;
+    case J_KNOB_PP: run_knob_pp(e); break;
     case J_SAVE_SETTINGS: run_save_settings(e); break;
     default: break;
     }
     free(job->text);
     job->text = NULL;
+    L(e); e->running = 0; U(e);
 }
 
 /* ---------- rate test ---------- */
@@ -2437,4 +2494,44 @@ int pc_read_plug(pc_engine *e, const char *plug_name) {   /* 1 on, 0 off, -1 unk
         if (!ci_cmp(e->m.plugs[i].name, plug_name)) v = !e->m.plugs[i].reachable ? -2 : e->m.plugs[i].on;
     U(e);
     return v;
+}
+
+/* ---------- updates ---------- */
+static int ver_parts(const char *v, long out[3]) {   /* "1.9.0" -> 1 9 0; 0 = not a version */
+    out[0] = out[1] = out[2] = 0;
+    if (!v || !*v) return 0;
+    for (int k = 0; k < 3; k++) {
+        if (*v < '0' || *v > '9') return 0;
+        long n = 0;
+        while (*v >= '0' && *v <= '9') { n = n * 10 + (*v - '0'); if (n > 99999) return 0; v++; }
+        out[k] = n;
+        if (!*v) return 1;
+        if (*v != '.' || k == 2) return 0;
+        v++;
+    }
+    return 0;
+}
+int pc_ver_cmp(const char *a, const char *b) {
+    long x[3], y[3];
+    ver_parts(a, x); ver_parts(b, y);
+    for (int k = 0; k < 3; k++) if (x[k] != y[k]) return x[k] < y[k] ? -1 : 1;
+    return 0;
+}
+int pc_parse_update(const char *json, char *ver, size_t vsz, char *file, size_t fsz, char *sha, size_t ssz, long *size) {
+    long parts[3];
+    int ok = 0;
+    cJSON *j = json ? cJSON_Parse(json) : NULL;
+    const char *v = jstr(j, "version"), *f = jstr(j, "file"), *h = jstr(j, "sha256");
+    const cJSON *sz = cJSON_GetObjectItemCaseSensitive(j, "size");
+    if (v && f && h && cJSON_IsNumber(sz) && ver_parts(v, parts) && strlen(v) < vsz && strlen(f) < fsz && strlen(h) == 64 && ssz > 64
+        && sz->valuedouble >= 1024 && sz->valuedouble <= 16.0 * 1024 * 1024) {
+        ok = 1;
+        for (const char *p = h; *p; p++) if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) ok = 0;
+        if (!*f || *f == '/' || strstr(f, "..") || strlen(f) > 200) ok = 0;   /* a file inside the repository */
+        for (const char *p = f; *p; p++)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_' || *p == '/')) ok = 0;
+        if (ok) { xstrlcpy(ver, v, vsz); xstrlcpy(file, f, fsz); xstrlcpy(sha, h, ssz); *size = (long)sz->valuedouble; }
+    }
+    cJSON_Delete(j);
+    return ok;
 }
