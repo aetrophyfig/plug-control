@@ -1,4 +1,4 @@
-PLUG CONTROL 1.9.1
+PLUG CONTROL 1.9.2
 ==================
 Switch your Alexa smart plugs from the Windows tray, next to the clock.
 
@@ -17,7 +17,7 @@ INSTALLING
 USING IT
 - Click the plug icon in the tray to open the panel. Press On or Off next to a plug.
 - Drag a plug's row (not its buttons) up or down to change the order.
-- The sliders at the top set Echo volumes (they snap to every 10; the mouse wheel moves 10).
+- The sliders at the top set Echo volumes (they snap to every 10; the mouse wheel moves 5).
   With two or more sliders, Link makes them move together. Drag a slider's name to reorder.
 - The panel also shows what each Echo is playing, with previous / play-pause / next buttons.
 - Right-click the icon for: Refresh plug list, Settings, Check for updates, Start with Windows,

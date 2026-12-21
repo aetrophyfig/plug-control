@@ -1773,11 +1773,11 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_vol_wheel >= 0 && g_vol_wheel != vi && !g_m.vol_linked) vol_commit_wheel();   /* moved to another slider */
         int base = g_vol_wheel >= 0 ? g_vol_preview : g_m.echos[g_m.vol_echo[vi]].volume;
         if (base < 0) return 0;
-        static int acc;                                   /* each wheel notch moves to the next detent (multiple of 10) */
+        static int acc;                                   /* each wheel notch moves to the next multiple of 5 */
         acc += GET_WHEEL_DELTA_WPARAM(wp);
         int v = base;
-        while (acc >= WHEEL_DELTA) { v = (v / 10 + 1) * 10; acc -= WHEEL_DELTA; }
-        while (acc <= -WHEEL_DELTA) { v = v % 10 ? v / 10 * 10 : v - 10; acc += WHEEL_DELTA; }
+        while (acc >= WHEEL_DELTA) { v = (v / 5 + 1) * 5; acc -= WHEEL_DELTA; }
+        while (acc <= -WHEEL_DELTA) { v = v % 5 ? v / 5 * 5 : v - 5; acc += WHEEL_DELTA; }
         v = v < 0 ? 0 : v > 100 ? 100 : v;
         if (v == base) return 0;
         g_vol_preview = v < 0 ? 0 : v > 100 ? 100 : v;
