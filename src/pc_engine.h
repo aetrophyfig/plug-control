@@ -83,7 +83,7 @@ typedef struct {
     int np_ntgt;
 } pc_echo;
 enum { PC_PLAY = 1, PC_PAUSE, PC_NEXT, PC_PREV };
-enum { PC_TOAST_INFO = 0, PC_TOAST_PROBLEM, PC_TOAST_VOLUME };
+enum { PC_TOAST_INFO = 0, PC_TOAST_PROBLEM, PC_TOAST_VOLUME, PC_TOAST_ON, PC_TOAST_OFF };   /* ON / OFF: a plug is being switched (green / red) */
 #define PC_HOTKEYS 6     /* plug toggle keys */
 #define PC_NKEYS (PC_HOTKEYS + 3)   /* toggles, then knob left, knob right, knob press */
 #define PC_MAXV 4        /* volume sliders at most */

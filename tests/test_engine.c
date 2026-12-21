@@ -499,12 +499,12 @@ int main(void) {
       pc_snapshot(E, &m);
       CHECK(count_states == s0 + 1 && count_preview == pv0 + 1);       /* it looked first, then sent once */
       { cJSON *r = last_req("/api/behaviors/preview"); CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "turn off exhaust")); }
-      CHECK(m.toast_seq > seq0 && m.toast_kind == PC_TOAST_INFO && !strcmp(m.toast_text, "Exhaust: turning off"));
+      CHECK(m.toast_seq > seq0 && m.toast_kind == PC_TOAST_OFF && !strcmp(m.toast_text, "Exhaust: turning off"));
       CHECK(plug(&m, "Exhaust")->on == 0 && plug(&m, "Exhaust")->sending == 0);
 
       pc_hotkey_toggle(E, 1); run_all();                /* F17: Fan is off -> on */
       { cJSON *r = last_req("/api/behaviors/preview"); CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "turn on fan")); }
-      pc_snapshot(E, &m); CHECK(!strcmp(m.toast_text, "Fan: turning on"));
+      pc_snapshot(E, &m); CHECK(!strcmp(m.toast_text, "Fan: turning on") && m.toast_kind == PC_TOAST_ON);
       pc_hotkey_toggle(E, 0); run_all();                /* F16: Heat Press is off -> on */
       { cJSON *r = last_req("/api/behaviors/preview"); CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "turn on heat press")); }
       pc_snapshot(E, &m); CHECK(!strcmp(m.toast_text, "Heat Press: turning on"));
@@ -595,6 +595,28 @@ int main(void) {
       vr0 = count_volread; clock_ms += 1000;
       pc_knob_turn(E, 1); pump(); run_all();
       CHECK(count_volread == vr0 + 1 && sc_ae_vol == 45); }
+
+    printf("4f2. knob with Link on: the other sliders' Echos get the same volume\n");
+    mark("knob linked");
+    { const char *two[] = { "G0AETROPHY", "G090ROBERT" };
+      pc_set_volume_echos(E, two, 2); pc_set_volume_linked(E, 1); run_all();
+      clock_ms += 60000; sc_track_vol = 1; sc_ae_vol = 40;
+      int pv0 = count_preview;
+      pc_knob_turn(E, 1); pump();
+      pc_snapshot(E, &m);
+      CHECK(m.toast_kind == PC_TOAST_VOLUME && !strcmp(m.toast_text, "AE Trophy Alexa + Robert's Echo Dot") && m.toast_to == 45);
+      run_all();
+      pc_snapshot(E, &m);
+      CHECK(count_preview == pv0 + 2 && sc_ae_vol == 45 && echo_of(&m, "G090ROBERT")->volume == 45);
+      cJSON *r = last_req("/api/behaviors/preview");
+      CHECK(r && strstr(cJSON_GetObjectItem(r, "body")->valuestring, "G090ROBERT"));
+      pc_set_volume_linked(E, 0); run_all();            /* Link off: only the knob's Echo */
+      clock_ms += 2000; pv0 = count_preview;
+      pc_knob_turn(E, 1); pump(); pc_snapshot(E, &m);
+      CHECK(!strcmp(m.toast_text, "AE Trophy Alexa"));
+      run_all(); pc_snapshot(E, &m);
+      CHECK(count_preview == pv0 + 1 && sc_ae_vol == 50 && echo_of(&m, "G090ROBERT")->volume == 45);
+      pc_set_volume_echos(E, NULL, 0); run_all(); }
 
     printf("4g. knob press: looks at what is playing, then pauses or plays\n");
     mark("play/pause");
@@ -717,7 +739,7 @@ int main(void) {
       CHECK(count_preview == pv0 && mock_on[2] == 1);
       clock_ms += 60 * 60000; CHECKSTATES();                  /* past 2 h: off */
       CHECK(count_preview == pv0 + 1 && mock_on[2] == 0);
-      CHECK(m.toast_kind == PC_TOAST_INFO && !strcmp(m.toast_text, "Heat Press: on for 2 h, turning off"));
+      CHECK(m.toast_kind == PC_TOAST_OFF && !strcmp(m.toast_text, "Heat Press: on for 2 h, turning off"));
       CHECKSTATES(); CHECK(count_preview == pv0 + 1); }
 
     mock_on[2] = 1;                                           /* turned on by voice: the clock starts when it is seen */

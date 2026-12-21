@@ -408,7 +408,7 @@ static void sw_build(HWND h_) {
     HWND pl = EDIT(PG_PLUGS, R, TOP + 48, RW, SC_PLABEL);
     if (pl) { SendMessageW(pl, EM_SETCUEBANNER, TRUE, (LPARAM)L"Same as in Alexa"); SendMessageW(pl, EM_LIMITTEXT, 100, 0); }
     CHECK_(PG_PLUGS, L"Show in the panel", R, TOP + 84, RW, SC_PSHOW);
-    CHECK_(PG_PLUGS, L"Dot on the tray icon while it's on", R, TOP + 108, RW, SC_PDOT);
+    CHECK_(PG_PLUGS, L"Tray icon turns green while it's on", R, TOP + 108, RW, SC_PDOT);
     HEAD(PG_PLUGS, L"Turn off automatically", R, TOP + 148, RW);
     CHECK_(PG_PLUGS, L"After it has been on for", R, TOP + 172, RW, SC_PAUTO);
     COMBO(PG_PLUGS, R + 18, TOP + 194, 140, SC_PAUTOMIN);

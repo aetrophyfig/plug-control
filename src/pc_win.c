@@ -1192,10 +1192,11 @@ static void uninstall(void) {
 
 /* ---------- tray icon and menu ---------- */
 /* tray icon with a dot while a chosen plug is on */
-static HICON g_icon_dot;
-static int g_tray_dot = -1;
+static HICON g_icon_red;           /* the tray icon while every plug it follows is off (or not known yet) */
+static int g_tray_green = -1;
 static wchar_t g_tray_tip[128];
-static HICON make_dot_icon(HICON base) {
+/* the green icon with its green swapped for red; the white plug and the soft edges stay as they are */
+static HICON make_red_icon(HICON base) {
     ICONINFO ii;
     if (!GetIconInfo(base, &ii)) return NULL;
     HICON out = NULL;
@@ -1216,25 +1217,14 @@ static HICON make_dot_icon(HICON base) {
             for (int i = 0; i < w * h; i++) if (px[i] >> 24) has_alpha = 1;
             if (!has_alpha && ii.hbmMask && GetDIBits(dc, ii.hbmMask, 0, (UINT)h, mk, &bi, DIB_RGB_COLORS) == h)
                 for (int i = 0; i < w * h; i++) px[i] = (px[i] & 0xFFFFFFu) | ((mk[i] & 0xFFFFFFu) ? 0u : 0xFF000000u);
-            double r = w * 0.22, ring = r + w * 0.07, cx = w - ring - 0.25, cy = h - ring - 0.25;
-            const double fc[3] = { 12, 99, 247 };         /* B, G, R: orange */
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-                double dx = x + 0.5 - cx, dy = y + 0.5 - cy, d = dx * dx + dy * dy;
-                if (d > (ring + 1) * (ring + 1)) continue;
-                d = d > 0 ? __builtin_sqrt(d) : 0;
-                double cr = ring + 0.5 - d, cf = r + 0.5 - d;
-                cr = cr < 0 ? 0 : cr > 1 ? 1 : cr;
-                cf = cf < 0 ? 0 : cf > 1 ? 1 : cf;
-                unsigned v = px[y * w + x];
-                double a = (v >> 24) / 255.0, c[3] = { (double)(v & 255), (double)((v >> 8) & 255), (double)((v >> 16) & 255) };
-                double sa = cr * 0.75;                     /* dark outline so the dot shows on any icon colour */
-                double na = sa + a * (1 - sa);
-                for (int k = 0; k < 3; k++) c[k] = na > 0 ? (0 * sa + c[k] * a * (1 - sa)) / na : 0;
-                a = na;
-                na = cf + a * (1 - cf);
-                for (int k = 0; k < 3; k++) c[k] = na > 0 ? (fc[k] * cf + c[k] * a * (1 - cf)) / na : 0;
-                a = na;
-                px[y * w + x] = ((unsigned)(a * 255 + 0.5) << 24) | ((unsigned)(c[2] + 0.5) << 16) | ((unsigned)(c[1] + 0.5) << 8) | (unsigned)(c[0] + 0.5);
+            const double G[3] = { 75, 123, 30 }, Rd[3] = { 36, 40, 192 };   /* B, G, R: the icon's green, and the red */
+            for (int i = 0; i < w * h; i++) {
+                unsigned v = px[i];
+                double c[3] = { (double)(v & 255), (double)((v >> 8) & 255), (double)((v >> 16) & 255) };
+                double t = (c[2] - G[2]) / (255.0 - G[2]);          /* how far this pixel is from green towards white */
+                t = t < 0 ? 0 : t > 1 ? 1 : t;
+                for (int k = 0; k < 3; k++) { c[k] = Rd[k] + (255.0 - Rd[k]) * t; if (c[k] > 255) c[k] = 255; }
+                px[i] = (v & 0xFF000000u) | ((unsigned)(c[2] + 0.5) << 16) | ((unsigned)(c[1] + 0.5) << 8) | (unsigned)(c[0] + 0.5);
             }
             HBITMAP mask = CreateBitmap(w, h, 1, 1, NULL);
             if (mask) {
@@ -1257,28 +1247,31 @@ static HICON make_dot_icon(HICON base) {
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
     return out;
 }
-static void tray_update(int force) {   /* icon dot and tooltip follow the plugs marked in Settings */
+/* green while a plug it follows is on, red otherwise. It follows the plugs ticked in Settings > Plugs,
+   or every plug when none are ticked. The tooltip lists the ones that are on. */
+static void tray_update(int force) {
     wchar_t tip[128];
-    int dot = 0;
+    int green = 0, any_marked = 0;
     wcscpy(tip, APP_NAME);
+    for (int i = 0; i < g_m.nplugs; i++) if (g_m.plugs[i].dot) any_marked = 1;
     for (int i = 0; i < g_m.nplugs; i++) {
         const pc_plug *p = &g_m.plugs[i];
-        if (!p->dot || p->on != 1) continue;
-        dot = 1;
+        if ((any_marked && !p->dot) || p->on != 1) continue;
+        green = 1;
         wchar_t *w = to_w(p->label[0] ? p->label : p->name);
         size_t len = wcslen(tip);
         if (w && len + wcslen(w) + 8 < 128) _snwprintf(tip + len, 128 - len, L"\n%ls is on", w);
         tip[127] = 0;
         free(w);
     }
-    if (!force && dot == g_tray_dot && !wcscmp(tip, g_tray_tip)) return;
-    if (dot && !g_icon_dot) g_icon_dot = make_dot_icon(g_icon);
-    g_tray_dot = dot;
+    if (!force && green == g_tray_green && !wcscmp(tip, g_tray_tip)) return;
+    if (!g_icon_red) g_icon_red = make_red_icon(g_icon);
+    g_tray_green = green;
     wcscpy(g_tray_tip, tip);
     NOTIFYICONDATAW nid; memset(&nid, 0, sizeof nid);
     nid.cbSize = sizeof nid; nid.hWnd = g_hwnd; nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-    nid.hIcon = dot && g_icon_dot ? g_icon_dot : g_icon;
+    nid.hIcon = green || !g_icon_red ? g_icon : g_icon_red;
     wcscpy(nid.szTip, tip);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
@@ -1287,7 +1280,8 @@ static void tray_add(void) {
     nid.cbSize = sizeof nid; nid.hWnd = g_hwnd; nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_APP_TRAY;
-    nid.hIcon = g_icon;
+    if (!g_icon_red) g_icon_red = make_red_icon(g_icon);
+    nid.hIcon = g_icon_red ? g_icon_red : g_icon;
     wcscpy(nid.szTip, APP_NAME);
     Shell_NotifyIconW(NIM_ADD, &nid);
     nid.uVersion = NOTIFYICON_VERSION_4;
@@ -1413,19 +1407,21 @@ static void toast_paint(HWND h) {
     HGDIOBJ old = SelectObject(mem, bmp);
     theme th = T();
     toast_fonts();
-    fill(mem, rc, th.bg);
-    HBRUSH bb = CreateSolidBrush(th.border);
+    int onoff = g_ts_kind == PC_TOAST_ON || g_ts_kind == PC_TOAST_OFF;   /* a plug switching: green for on, red for off */
+    COLORREF bgc = g_ts_kind == PC_TOAST_ON ? th.on : g_ts_kind == PC_TOAST_OFF ? th.off : th.bg;
+    fill(mem, rc, bgc);
+    HBRUSH bb = CreateSolidBrush(onoff ? RGB(GetRValue(bgc) * 3 / 4, GetGValue(bgc) * 3 / 4, GetBValue(bgc) * 3 / 4) : th.border);
     FrameRect(mem, &rc, bb);
     DeleteObject(bb);
     RECT stripe = { 0, 0, tsz(4), rc.bottom };
-    fill(mem, stripe, g_ts_kind == PC_TOAST_PROBLEM ? th.warn : th.accent);
+    if (!onoff) fill(mem, stripe, g_ts_kind == PC_TOAST_PROBLEM ? th.warn : th.accent);
     SetBkMode(mem, TRANSPARENT);
     int pad = tsz(18);
     wchar_t *w = to_w(g_ts_text);
     if (g_ts_kind != PC_TOAST_VOLUME) {
         RECT tr = { pad, 0, rc.right - tsz(14), rc.bottom };
         SelectObject(mem, g_ts_f_msg);
-        SetTextColor(mem, th.text);
+        SetTextColor(mem, onoff ? RGB(255, 255, 255) : th.text);
         if (w) DrawTextW(mem, w, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     } else {
         int top = tsz(10), numw = tsz(120);
@@ -1558,7 +1554,7 @@ static void model_changed(void) {
     if (g_m.settings_seq != g_set_seen) { g_set_seen = g_m.settings_seq; apply_ui_settings(); }
     if (g_m.toast_seq != g_toast_seen) {                  /* a hotkey, the knob or a timer has something to show */
         g_toast_seen = g_m.toast_seq;
-        if (g_m.toast_kind != PC_TOAST_INFO || g_set.toast_on) toast_show(g_m.toast_kind, g_m.toast_text, g_m.toast_from, g_m.toast_to);
+        if (g_m.toast_kind == PC_TOAST_PROBLEM || g_m.toast_kind == PC_TOAST_VOLUME || g_set.toast_on) toast_show(g_m.toast_kind, g_m.toast_text, g_m.toast_from, g_m.toast_to);
     }
     tray_update(0);
     if (g_dragging && (g_m.phase != PH_READY ||

@@ -1501,7 +1501,7 @@ static void run_toggle(pc_engine *e, const pc_job *job) {
     post_send_locked(e, id, target, 1);
     {   char msg[160];
         snprintf(msg, sizeof msg, "%s: turning %s", name, target ? "on" : "off");
-        toast_locked(e, PC_TOAST_INFO, msg, -1, -1);
+        toast_locked(e, target ? PC_TOAST_ON : PC_TOAST_OFF, msg, -1, -1);
     }
     U(e);
     LOG("NOTE hotkey %d: %s is %s, turning it %s", idx + 1, name, cur ? "on" : "off", target ? "on" : "off");
@@ -1556,7 +1556,7 @@ static void autooff_eval(pc_engine *e) {
         if (nl < 4) snprintf(logs[nl++], sizeof logs[0], "NOTE auto-off: %s (%s %s)", p->name, why == 1 ? "on for" : "time", what);
     }
     if (min >= 0 && min < 24 * 60) { e->eval_day = day; e->eval_min = min; e->eval_set = 1; }
-    if (nfired) toast_locked(e, PC_TOAST_INFO, nfired > 1 ? names : msg, -1, -1);
+    if (nfired) toast_locked(e, PC_TOAST_OFF, nfired > 1 ? names : msg, -1, -1);
     U(e);
     for (int k = 0; k < nl; k++) LOG("%s", logs[k]);
     if (nfired) { notify(e); if (e->p.wake) e->p.wake(e->p.ctx); }
@@ -1891,9 +1891,25 @@ static int knob_target(const pc_engine *e) {
     int v = e->knob_from + e->knob_delta;
     return v < 0 ? 0 : v > 100 ? 100 : v;
 }
+/* lock held: the other Echos that move with the knob's one: Link is on in the panel and the knob's Echo has a slider */
+static int knob_linked(const pc_engine *e, const char *serial, int out[PC_MAXV]) {
+    int n = 0, mine = 0;
+    if (!e->m.vol_linked) return 0;
+    for (int k = 0; k < e->m.nvol; k++) if (!strcmp(e->m.echos[e->m.vol_echo[k]].serial, serial)) mine = 1;
+    if (!mine) return 0;
+    for (int k = 0; k < e->m.nvol; k++) {
+        int o = e->m.vol_echo[k];
+        if (strcmp(e->m.echos[o].serial, serial) != 0 && e->m.echos[o].online) out[n++] = o;
+    }
+    return n;
+}
 static void knob_show(pc_engine *e) {   /* lock held: the volume pop-up */
-    int i = echo_index(&e->m, e->knob_serial);
-    const char *nm = i >= 0 ? elabel(&e->m.echos[i]) : "Echo";
+    int i = echo_index(&e->m, e->knob_serial), oth[PC_MAXV];
+    char nm[160];
+    xstrlcpy(nm, i >= 0 ? elabel(&e->m.echos[i]) : "Echo", sizeof nm);
+    int nl = i >= 0 ? knob_linked(e, e->knob_serial, oth) : 0;
+    if (nl == 1) snprintf(nm + strlen(nm), sizeof nm - strlen(nm), " + %.60s", elabel(&e->m.echos[oth[0]]));
+    else if (nl > 1) snprintf(nm + strlen(nm), sizeof nm - strlen(nm), " + %d linked", nl);
     toast_locked(e, PC_TOAST_VOLUME, nm, e->knob_wait ? -1 : e->knob_from, e->knob_wait ? -1 : knob_target(e));
 }
 static int knob_echo_check(pc_engine *e) {   /* lock held: the knob's Echo, or -1 (a pop-up says why) */
@@ -1976,7 +1992,10 @@ static uint64_t knob_service(pc_engine *e, uint64_t t, int *changed) {
     if (since < KNOB_DEBOUNCE_MS) return KNOB_DEBOUNCE_MS - since;
     int to = knob_target(e), from = e->knob_from;
     e->knob_active = 0; e->knob_delta = 0;
-    if (to != from) { post_volume_locked(e, ec->serial, to, 1); snprintf(e->klog, sizeof e->klog, "NOTE knob: volume %d -> %d on %s", from, to, ec->name); }
+    if (to != from) { post_volume_locked(e, ec->serial, to, 1); snprintf(e->klog, sizeof e->klog, "NOTE knob: volume %d -> %d on %.80s", from, to, ec->name); }
+    int oth[PC_MAXV], nl = knob_linked(e, ec->serial, oth);     /* Link on: the other sliders' Echos get the same volume, like in the panel */
+    for (int k = 0; k < nl && to != from; k++) post_volume_locked(e, e->m.echos[oth[k]].serial, to, 1);
+    if (nl && to != from) snprintf(e->klog + strlen(e->klog), sizeof e->klog - strlen(e->klog), " (+%d linked)", nl);
     *changed = 1;
     return 0;
 }

@@ -1,4 +1,4 @@
-PLUG CONTROL 1.9.0
+PLUG CONTROL 1.9.1
 ==================
 Switch your Alexa smart plugs from the Windows tray, next to the clock.
 
@@ -22,14 +22,17 @@ USING IT
 - The panel also shows what each Echo is playing, with previous / play-pause / next buttons.
 - Right-click the icon for: Refresh plug list, Settings, Check for updates, Start with Windows,
   Sign in again / Sign out, Uninstall and Quit.
+- The tray icon is red while the plugs it follows are off, and green while one is on (hover
+  over it to see which). It follows the plugs ticked in Settings > Plugs, or every plug if
+  none are ticked.
 - Windows 11 may tuck new tray icons under the ^ arrow. Drag the icon onto the taskbar to keep
   it in view.
 
 SETTINGS (right-click the tray icon > Settings...)
 - General: start with Windows, which Echo the commands go through, light/dark panel, what's
   playing on or off, and the pop-up messages (on/off, how long, sound).
-- Plugs: for each plug, your own name for it, whether it shows in the panel, a dot on the tray
-  icon while it's on, and automatic turn-off:
+- Plugs: for each plug, your own name for it, whether it shows in the panel, whether the tray
+  icon turns green while it's on, and automatic turn-off:
     "After it has been on for ..."  counts from when Plug Control first sees it on.
     "Every day at ..."              turns it off at that time if it's still on. If the PC was
                                     asleep at that time, it happens when the PC wakes up.
@@ -49,8 +52,11 @@ KEYPAD (defaults)
     F22 / F23 (knob)     Volume of AE Trophy Alexa down / up, 5 per click
     F24 (knob press)     Pause or play what AE Trophy Alexa is playing
 - A key checks the plug's real status first, then switches it the other way. A message slides
-  up above the tray ("Exhaust: turning on"). Quick knob turns are gathered into one change,
+  up above the tray ("Exhaust: turning on"): green when a plug turns on, red when it turns
+  off (timers' turn-offs too). Quick knob turns are gathered into one change,
   sent when you pause; the message shows the volume now and where you're taking it.
+- With Link on in the panel, the knob sets every Echo that has a slider to the same volume,
+  just like dragging a linked slider (only if the knob's Echo has a slider itself).
 - The knob press first checks what the Echo is playing right now (so it's right even if the
   music was paused from the Alexa app), then pauses it or plays it. If the Echo is in a
   group, the whole group pauses or plays.
